@@ -86,6 +86,7 @@ export async function checkHistory(store, save) {
     { page: "0" },
     { page: "1.2" },
     { pageSize: "501" },
+    { analysis: "invalid" },
   ]) {
     await assert.rejects(
       async () => store.history(new URLSearchParams(input)),

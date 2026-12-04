@@ -85,22 +85,30 @@ test("SQLite keyword queue deduplicates, caches results and isolates AI failure 
   });
 });
 
-test("queue defers short budgets, batches three keywords and retains leases during slow responses", async (t) => {
+test("queue defers short budgets, batches ten keywords with four global slots and retains live jobs", async (t) => {
   const store = openStore(":memory:");
   t.after(() => store.db.close());
   const id = store.add("Slow AI", "https://example.com/sitemap.xml");
   const source = store.source(id);
-  const items = Array.from({ length: 7 }, (_, n) => ({
+  const items = Array.from({ length: 41 }, (_, n) => ({
     url: `https://example.com/tool-${n}`,
     lastmod: null,
   }));
   store.commit(source, items, store.start(source, "manual"), "manual");
   const batches = [];
+  let active = 0,
+    peak = 0;
+  const analyzed = [];
   const options = {
     env: { AI_API_KEY: "test-key" },
     fetcher: async (_url, request) => {
       const keywords = JSON.parse(JSON.parse(request.body).input).keywords;
       batches.push(keywords.length);
+      analyzed.push(...keywords);
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setImmediate(resolve));
+      active--;
       return new Response(
         JSON.stringify({
           output_text: JSON.stringify({
@@ -122,11 +130,19 @@ test("queue defers short budgets, batches three keywords and retains leases duri
     budgetMs: 65000,
   });
   assert.equal(deferred.blocked, false);
-  assert.equal(deferred.ready, 7);
+  assert.equal(deferred.ready, 41);
   assert.deepEqual(batches, []);
-  const result = await processKeywordQueue(store, options);
-  assert.equal(result.done, 7);
-  assert.deepEqual(batches, [3, 3, 1]);
+  await Promise.all([
+    processKeywordQueue(store, options),
+    processKeywordQueue(store, options),
+  ]);
+  assert.equal((await store.keywordStatus()).done, 41);
+  assert.deepEqual(
+    batches.sort((a, b) => a - b),
+    [1, 10, 10, 10, 10],
+  );
+  assert.equal(peak, 4);
+  assert.equal(new Set(analyzed).size, 41);
 
   // A second worker must not reclaim a request after the old 90-second lease.
   await store.db

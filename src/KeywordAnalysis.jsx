@@ -139,7 +139,7 @@ export default function KeywordAnalysisPanel({ refresh }) {
         </p>
         <p>这是产品初筛，未核验实时搜索量和市场收入。</p>
         <p>
-          同时运行 1 批，每批 3 个关键词。日期优先使用地图
+          同时最多运行 4 批，每批 10 个关键词。日期优先使用地图
           lastmod，未提供时使用首次发现日期（北京时间）。范围外的链接和已完成结果仍保留。
         </p>
       </div>

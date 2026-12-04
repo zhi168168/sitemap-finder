@@ -24,6 +24,20 @@ export function historyQuery(params = new URLSearchParams(), postgres = false) {
     throw new TypeError("分页参数无效");
   const source = params.get("source") || "";
   const search = (params.get("q") || "").trim();
+  const analysis = params.get("analysis") || "";
+  if (
+    ![
+      "",
+      "适合",
+      "谨慎",
+      "不适合",
+      "done",
+      "pending",
+      "running",
+      "error",
+    ].includes(analysis)
+  )
+    throw new TypeError("AI 分析筛选条件无效");
   if (source.length > 120 || search.length > 500)
     throw new TypeError("筛选条件过长");
   const args = [],
@@ -33,6 +47,23 @@ export function historyQuery(params = new URLSearchParams(), postgres = false) {
     return postgres ? `$${args.length}` : "?";
   };
   if (source) where.push(`l.source_id=${bind(source)}`);
+  if (analysis) {
+    const prefix = postgres ? "radar_" : "";
+    const related = `FROM ${prefix}keyword_links km JOIN ${prefix}keyword_analysis ka ON ka.keyword=km.keyword WHERE km.source_id=l.source_id AND km.url=l.url`;
+    if (["适合", "谨慎", "不适合"].includes(analysis)) {
+      const verdict = postgres
+        ? "(ka.analysis::jsonb ->> 'verdict')"
+        : "json_extract(ka.analysis,'$.verdict')";
+      where.push(
+        `EXISTS (SELECT 1 ${related} AND ka.status='done' AND ${verdict}=${bind(analysis)})`,
+      );
+    } else if (analysis === "pending") {
+      where.push(`NOT EXISTS (SELECT 1 ${related} AND ka.status<>'pending')`);
+    } else
+      where.push(
+        `EXISTS (SELECT 1 ${related} AND ka.status=${bind(analysis)})`,
+      );
+  }
   if (day)
     where.push(
       `${dateField === "lastmod" ? "substr(l.lastmod,1,10)" : "l.day"}=${bind(day)}`,

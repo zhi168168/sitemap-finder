@@ -26,6 +26,7 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
   const [source, setSource] = useState(initialSource);
   const [dateField, setDateField] = useState("lastmod");
   const [day, setDay] = useState("");
+  const [analysis, setAnalysis] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null);
@@ -38,6 +39,7 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
     source,
     dateField,
     day,
+    analysis,
     q: search,
     page: String(page),
   }).toString();
@@ -193,6 +195,23 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
             onChange={(e) => filter(setDay, e.target.value)}
           />
         </label>
+        <label>
+          AI 分析结果
+          <select
+            aria-label="历史链接 AI 分析结果"
+            value={analysis}
+            onChange={(e) => filter(setAnalysis, e.target.value)}
+          >
+            <option value="">全部分析结果</option>
+            <option value="适合">适合做收费工具站</option>
+            <option value="谨慎">谨慎做收费工具站</option>
+            <option value="不适合">不适合做收费工具站</option>
+            <option value="done">已分析（全部判断）</option>
+            <option value="pending">等待分析</option>
+            <option value="running">正在分析</option>
+            <option value="error">分析失败</option>
+          </select>
+        </label>
         <label className="history-search">
           搜索
           <input
@@ -210,6 +229,7 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
             setSource("");
             setDay("");
             setSearch("");
+            setAnalysis("");
             setPage(1);
           }}
         >

@@ -25,7 +25,8 @@ export const AI_DEFAULT_URL = "http://45.205.27.246:3000/v1";
 export const AI_DEFAULT_MODEL = "gpt-6.1-sol";
 export const AI_REQUEST_TIMEOUT_MS = 270000;
 export const AI_QUEUE_BUDGET_MS = 280000;
-export const AI_BATCH_SIZE = 3;
+export const AI_BATCH_SIZE = 10;
+export const AI_CONCURRENCY = 4;
 export function aiConfig(env = process.env) {
   return {
     baseUrl: (env.AI_BASE_URL || AI_DEFAULT_URL).replace(/\/+$/, ""),
@@ -163,8 +164,15 @@ export async function analyzeKeywords(
 export async function processKeywordQueue(store, options = {}) {
   if (!aiConfig(options.env || process.env).key)
     return { configured: false, processed: 0 };
-  const lease = await store.acquireAnalysisWorker();
-  if (!lease)
+  const started = Date.now();
+  const leases = (
+    await Promise.all(
+      Array.from({ length: AI_CONCURRENCY }, () =>
+        store.acquireAnalysisWorker(),
+      ),
+    )
+  ).filter(Boolean);
+  if (!leases.length)
     return {
       configured: true,
       processed: 0,
@@ -172,9 +180,32 @@ export async function processKeywordQueue(store, options = {}) {
       ...(await store.keywordStatus()),
     };
   try {
-    return await processClaimedQueue(store, options);
+    if (options.seed !== false) await store.seedKeywords(1000);
+    const results = await Promise.allSettled(
+      leases.map(() =>
+        processClaimedQueue(store, {
+          ...options,
+          seed: false,
+          budgetMs: Math.max(
+            0,
+            (options.budgetMs ?? AI_QUEUE_BUDGET_MS) - (Date.now() - started),
+          ),
+        }),
+      ),
+    );
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+    const batches = results.map((result) => result.value);
+    return {
+      configured: true,
+      processed: batches.reduce((sum, batch) => sum + batch.processed, 0),
+      blocked: batches.some((batch) => batch.blocked),
+      ...(await store.keywordStatus()),
+    };
   } finally {
-    await store.releaseAnalysisWorker(lease);
+    await Promise.all(
+      leases.map((lease) => store.releaseAnalysisWorker(lease)),
+    );
   }
 }
 
@@ -230,6 +261,5 @@ async function processClaimedQueue(
     configured: true,
     processed,
     blocked,
-    ...(await store.keywordStatus()),
   };
 }

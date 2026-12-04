@@ -32,7 +32,7 @@ export async function checkKeywordQueue(store, save) {
     jobs[0],
     {
       keyword: jobs[0].keyword,
-      verdict: "谨慎",
+      verdict: "不适合",
       intent: "用户想完成任务",
       reason: "需要验证需求",
       product: "提供在线工具",
@@ -90,6 +90,39 @@ export async function checkKeywordQueue(store, save) {
       (row) => row.analysis_status === "done" && row.ai_analysis,
     ),
   );
+  for (const verdict of ["适合", "谨慎", "不适合"]) {
+    const filtered = await store.history(
+      new URLSearchParams({ analysis: verdict, pageSize: "1" }),
+    );
+    assert.equal(
+      filtered.total,
+      history.links.filter((link) => link.ai_analysis.verdict === verdict)
+        .length,
+    );
+    assert.ok(
+      filtered.links.every((link) => link.ai_analysis.verdict === verdict),
+    );
+  }
+  assert.equal(
+    (await store.history(new URLSearchParams({ analysis: "done" }))).total,
+    3,
+  );
+  assert.equal(
+    (await store.history(new URLSearchParams({ analysis: "pending" }))).total,
+    0,
+  );
+  assert.equal(
+    (
+      await store.history(
+        new URLSearchParams({
+          analysis: "适合",
+          source: first,
+          q: jobs[1].keyword,
+        }),
+      )
+    ).total,
+    1,
+  );
   assert.equal(
     history.links.find((row) => row.keyword === jobs[1].keyword).analysis_model,
     "gpt-6.1-sol",
@@ -122,11 +155,10 @@ export async function checkKeywordQueue(store, save) {
     processed: 0,
   });
 
-  const leases = await Promise.all([
-    store.acquireAnalysisWorker(),
-    store.acquireAnalysisWorker(),
-  ]);
-  assert.equal(leases.filter(Boolean).length, 1);
+  const leases = await Promise.all(
+    Array.from({ length: 8 }, () => store.acquireAnalysisWorker()),
+  );
+  assert.equal(leases.filter(Boolean).length, 4);
   const lease = leases.find(Boolean);
   await store.releaseAnalysisWorker("stale-worker");
   assert.equal(await store.acquireAnalysisWorker(), null);
@@ -136,6 +168,14 @@ export async function checkKeywordQueue(store, save) {
   });
   assert.equal(busy.workerBusy, true);
   await store.releaseAnalysisWorker(lease);
+  const replacement = await store.acquireAnalysisWorker();
+  assert.ok(replacement);
+  assert.equal(await store.acquireAnalysisWorker(), null);
+  await Promise.all(
+    [...leases.filter(Boolean), replacement].map((id) =>
+      store.releaseAnalysisWorker(id),
+    ),
+  );
 
   const old = [{ url: "https://one.example/old-tool", lastmod: "2000-01-01" }];
   await save(first, old);

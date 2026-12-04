@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { keywordOf, AI_REQUEST_TIMEOUT_MS } from "./keywords.mjs";
+import {
+  keywordOf,
+  AI_REQUEST_TIMEOUT_MS,
+  AI_CONCURRENCY,
+} from "./keywords.mjs";
 import { beijingDay } from "./time.mjs";
 
 export function keywordSchema(prefix = "") {
@@ -43,17 +47,21 @@ export function installKeywordStore(
   }
   store.acquireAnalysisWorker = async () => {
     const id = randomUUID();
-    const rows = (
-      await query(
-        `INSERT INTO ${prefix}keyword_worker(id,lease_id,lease_until) VALUES(1,${bind(1)},${bind(2)}) ON CONFLICT(id) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until WHERE ${prefix}keyword_worker.lease_until<=${bind(3)} RETURNING lease_id`,
-        [id, Date.now() + 330000, Date.now()],
-      )
-    ).rows;
-    return rows[0]?.lease_id || null;
+    // Slot 1 is the existing worker lease. Keep it intact during upgrades.
+    for (let slot = 1; slot <= AI_CONCURRENCY; slot++) {
+      const rows = (
+        await query(
+          `INSERT INTO ${prefix}keyword_worker(id,lease_id,lease_until) VALUES(${bind(1)},${bind(2)},${bind(3)}) ON CONFLICT(id) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until WHERE ${prefix}keyword_worker.lease_until<=${bind(4)} RETURNING lease_id`,
+          [slot, id, Date.now() + 330000, Date.now()],
+        )
+      ).rows;
+      if (rows[0]) return rows[0].lease_id;
+    }
+    return null;
   };
   store.releaseAnalysisWorker = (id) =>
     query(
-      `UPDATE ${prefix}keyword_worker SET lease_until=0 WHERE id=1 AND lease_id=${bind(1)}`,
+      `UPDATE ${prefix}keyword_worker SET lease_until=0 WHERE lease_id=${bind(1)}`,
       [id],
     );
   store.enqueueKeywords = async (sourceId, items, priority = 10) => {
