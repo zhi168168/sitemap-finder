@@ -360,6 +360,8 @@ test("sitemap checks automatically analyze new keywords and protect background w
 test("Vercel analysis continuation schedules only an authenticated worker", async () => {
   let target, credential;
   const store = {
+    acquireAnalysisWorker: async () => "test-lease",
+    releaseAnalysisWorker: async () => {},
     seedKeywords: async () => 0,
     claimKeywords: async () => [],
     keywordStatus: async () => ({

@@ -66,7 +66,7 @@ const timer = setInterval(() => {
   }
   if (!analyzing && aiConfig().key) {
     analyzing = true;
-    processKeywordQueue(store, { budgetMs: 65000 })
+    processKeywordQueue(store)
       .catch(() => {})
       .finally(() => {
         analyzing = false;
@@ -134,6 +134,13 @@ const server = http.createServer(async (req, res) => {
           configured: !!aiConfig().key,
           model: aiConfig().model,
         });
+      if (req.method === "POST" && url.pathname === "/api/ai/settings") {
+        await store.setAnalysisDays((await body(req)).days);
+        return json(res, 200, {
+          ...(await store.keywordStatus()),
+          configured: !!aiConfig().key,
+        });
+      }
       if (req.method === "POST" && url.pathname === "/api/ai/analyze") {
         if (!aiConfig().key)
           return json(res, 503, { error: "请配置 AI_API_KEY 后开始分析" });

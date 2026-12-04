@@ -121,4 +121,34 @@ export async function checkKeywordQueue(store, save) {
     configured: false,
     processed: 0,
   });
+
+  const leases = await Promise.all([
+    store.acquireAnalysisWorker(),
+    store.acquireAnalysisWorker(),
+  ]);
+  assert.equal(leases.filter(Boolean).length, 1);
+  const lease = leases.find(Boolean);
+  await store.releaseAnalysisWorker("stale-worker");
+  assert.equal(await store.acquireAnalysisWorker(), null);
+  const busy = await processKeywordQueue(store, {
+    env: { AI_API_KEY: "test-key" },
+    fetcher,
+  });
+  assert.equal(busy.workerBusy, true);
+  await store.releaseAnalysisWorker(lease);
+
+  const old = [{ url: "https://one.example/old-tool", lastmod: "2000-01-01" }];
+  await save(first, old);
+  await store.enqueueKeywords(first, old);
+  assert.equal(await store.analysisDays(), 30);
+  assert.equal((await store.keywordStatus()).pending, 0);
+  assert.equal((await store.claimKeywords(10)).length, 0);
+  await store.setAnalysisDays(0);
+  assert.equal((await store.keywordStatus()).pending, 1);
+  const oldJobs = await store.claimKeywords(10);
+  assert.equal(oldJobs[0].keyword, "old tool");
+  await store.failKeyword(oldJobs[0], "test");
+  await store.setAnalysisDays(7);
+  assert.equal((await store.keywordStatus()).error, 1);
+  await assert.rejects(store.setAnalysisDays(-1), TypeError);
 }

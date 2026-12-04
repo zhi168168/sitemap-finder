@@ -23,6 +23,9 @@ export function keywordOf(value) {
 
 export const AI_DEFAULT_URL = "http://45.205.27.246:3000/v1";
 export const AI_DEFAULT_MODEL = "gpt-6.1-sol";
+export const AI_REQUEST_TIMEOUT_MS = 270000;
+export const AI_QUEUE_BUDGET_MS = 280000;
+export const AI_BATCH_SIZE = 3;
 export function aiConfig(env = process.env) {
   return {
     baseUrl: (env.AI_BASE_URL || AI_DEFAULT_URL).replace(/\/+$/, ""),
@@ -71,7 +74,7 @@ export async function analyzeKeywords(
   config,
   { fetcher = fetch, signal } = {},
 ) {
-  const controller = AbortSignal.timeout(45000);
+  const controller = AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS);
   const requestSignal = signal
     ? AbortSignal.any([signal, controller])
     : controller;
@@ -157,9 +160,32 @@ export async function analyzeKeywords(
   return call(config.style === "chat" ? "chat" : "responses");
 }
 
-export async function processKeywordQueue(
+export async function processKeywordQueue(store, options = {}) {
+  if (!aiConfig(options.env || process.env).key)
+    return { configured: false, processed: 0 };
+  const lease = await store.acquireAnalysisWorker();
+  if (!lease)
+    return {
+      configured: true,
+      processed: 0,
+      workerBusy: true,
+      ...(await store.keywordStatus()),
+    };
+  try {
+    return await processClaimedQueue(store, options);
+  } finally {
+    await store.releaseAnalysisWorker(lease);
+  }
+}
+
+async function processClaimedQueue(
   store,
-  { env = process.env, fetcher, budgetMs = 65000, seed = true } = {},
+  {
+    env = process.env,
+    fetcher,
+    budgetMs = AI_QUEUE_BUDGET_MS,
+    seed = true,
+  } = {},
 ) {
   const config = aiConfig(env);
   if (!config.key) return { configured: false, processed: 0 };
@@ -170,8 +196,8 @@ export async function processKeywordQueue(
   // Start a request only with enough time for its full timeout. Ending a
   // function's budget must not be mistaken for a provider failure that stops
   // the remaining historical backlog.
-  while (Date.now() + 46000 < deadline) {
-    const jobs = await store.claimKeywords(10);
+  while (Date.now() + AI_REQUEST_TIMEOUT_MS + 5000 < deadline) {
+    const jobs = await store.claimKeywords(AI_BATCH_SIZE);
     if (!jobs.length) break;
     const keywords = jobs.map((job) => job.keyword);
     try {
@@ -190,7 +216,7 @@ export async function processKeywordQueue(
       blocked = true;
       const message =
         error.name === "TimeoutError" || error.name === "AbortError"
-          ? "AI 分析超时，请重试"
+          ? "AI 接口在 270 秒内未完成返回，请重试"
           : error.message?.startsWith("AI ")
             ? error.message
             : "AI 接口连接失败，请检查地址和网络";

@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { keywordOf } from "./keywords.mjs";
+import { keywordOf, AI_REQUEST_TIMEOUT_MS } from "./keywords.mjs";
+import { beijingDay } from "./time.mjs";
 
 export function keywordSchema(prefix = "") {
   return `CREATE TABLE IF NOT EXISTS ${prefix}keyword_analysis(keyword TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'pending',analysis TEXT,model TEXT,updated TEXT,last_error TEXT,attempts INTEGER NOT NULL DEFAULT 0,priority INTEGER NOT NULL DEFAULT 0,lease_id TEXT,lease_until BIGINT NOT NULL DEFAULT 0,retry_after BIGINT NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS ${prefix}keyword_links(source_id TEXT NOT NULL,url TEXT NOT NULL,keyword TEXT NOT NULL,PRIMARY KEY(source_id,url));
-  CREATE INDEX IF NOT EXISTS ${prefix}keyword_queue ON ${prefix}keyword_analysis(status,priority,retry_after);`;
+  CREATE INDEX IF NOT EXISTS ${prefix}keyword_links_keyword ON ${prefix}keyword_links(keyword);
+  CREATE INDEX IF NOT EXISTS ${prefix}keyword_queue ON ${prefix}keyword_analysis(status,priority,retry_after);
+  CREATE TABLE IF NOT EXISTS ${prefix}keyword_worker(id INTEGER PRIMARY KEY,lease_id TEXT,lease_until BIGINT NOT NULL DEFAULT 0);`;
 }
 
 // query returns {rows}; transaction supplies a query function with that same shape.
@@ -17,6 +20,42 @@ export function installKeywordStore(
     mapped = prefix + "keyword_links",
     links = prefix + "links";
   const bind = (n) => (postgres ? `$${n}` : "?");
+  store.analysisDays = async () => {
+    const row = (
+      await query(`SELECT value FROM ${prefix}settings WHERE key='ai_days'`)
+    ).rows[0];
+    return row ? Number(row.value) : 30;
+  };
+  store.setAnalysisDays = async (days) => {
+    if (![0, 7, 30, 90].includes(days)) throw new TypeError("分析范围无效");
+    await query(
+      `INSERT INTO ${prefix}settings(key,value) VALUES('ai_days',${bind(1)}) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+      [String(days)],
+    );
+  };
+  async function scope(alias) {
+    const days = await store.analysisDays();
+    if (!days) return "1=1";
+    const cutoff = beijingDay(new Date(Date.now() - (days - 1) * 86400000));
+    // lastmod is supplied by the sitemap; missing dates fall back to discovery.
+    const date = `CASE WHEN length(l.lastmod)>=10 AND substr(l.lastmod,5,1)='-' AND substr(l.lastmod,8,1)='-' THEN substr(l.lastmod,1,10) ELSE l.day END`;
+    return `EXISTS (SELECT 1 FROM ${mapped} m JOIN ${links} l ON l.source_id=m.source_id AND l.url=m.url WHERE m.keyword=${alias}.keyword AND ${date}>='${cutoff}')`;
+  }
+  store.acquireAnalysisWorker = async () => {
+    const id = randomUUID();
+    const rows = (
+      await query(
+        `INSERT INTO ${prefix}keyword_worker(id,lease_id,lease_until) VALUES(1,${bind(1)},${bind(2)}) ON CONFLICT(id) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until WHERE ${prefix}keyword_worker.lease_until<=${bind(3)} RETURNING lease_id`,
+        [id, Date.now() + 330000, Date.now()],
+      )
+    ).rows;
+    return rows[0]?.lease_id || null;
+  };
+  store.releaseAnalysisWorker = (id) =>
+    query(
+      `UPDATE ${prefix}keyword_worker SET lease_until=0 WHERE id=1 AND lease_id=${bind(1)}`,
+      [id],
+    );
   store.enqueueKeywords = async (sourceId, items, priority = 10) => {
     for (let offset = 0; offset < items.length; offset += 250) {
       const chunk = items.slice(offset, offset + 250);
@@ -127,8 +166,11 @@ export function installKeywordStore(
     };
   };
   store.keywordStatus = async () => {
+    const scoped = await scope(a);
     const rows = (
-      await query(`SELECT status,count(*) AS n FROM ${a} GROUP BY status`)
+      await query(
+        `SELECT status,count(*) AS n FROM ${a} WHERE ${scoped} GROUP BY status`,
+      )
     ).rows;
     const counts = { pending: 0, running: 0, done: 0, error: 0 };
     for (const row of rows) counts[row.status] = Number(row.n);
@@ -142,7 +184,7 @@ export function installKeywordStore(
     const ready = Number(
       (
         await query(
-          `SELECT count(*) AS n FROM ${a} WHERE (status='pending' OR status='running' OR (status='error' AND attempts<3 AND retry_after<=${bind(1)})) AND lease_until<=${bind(2)}`,
+          `SELECT count(*) AS n FROM ${a} WHERE ${scoped} AND (status='pending' OR status='running' OR (status='error' AND attempts<3 AND retry_after<=${bind(1)})) AND lease_until<=${bind(2)}`,
           [Date.now(), Date.now()],
         )
       ).rows[0].n,
@@ -150,21 +192,27 @@ export function installKeywordStore(
     const lastError =
       (
         await query(
-          `SELECT last_error FROM ${a} WHERE status='error' ORDER BY retry_after DESC LIMIT 1`,
+          `SELECT last_error FROM ${a} WHERE ${scoped} AND status='error' ORDER BY retry_after DESC LIMIT 1`,
         )
       ).rows[0]?.last_error || null;
-    return { ...counts, unqueued, ready, lastError };
+    return {
+      ...counts,
+      unqueued,
+      ready,
+      lastError,
+      days: await store.analysisDays(),
+    };
   };
   store.claimKeywords = async (limit = 10) => {
     const now = Date.now(),
       leaseId = randomUUID();
     // One atomic UPDATE, with an outer eligibility check so simultaneous
     // functions cannot steal a lease after waiting on another writer.
-    const eligible = `(status='pending' OR (status='error' AND attempts<3 AND retry_after<=${now}) OR (status='running' AND lease_until<=${now})) AND lease_until<=${now}`;
+    const eligible = `${await scope(a)} AND (status='pending' OR (status='error' AND attempts<3 AND retry_after<=${now}) OR (status='running' AND lease_until<=${now})) AND lease_until<=${now}`;
     return (
       await query(
         `UPDATE ${a} SET status='running',attempts=attempts+1,lease_id=${bind(1)},lease_until=${bind(2)} WHERE keyword IN (SELECT keyword FROM ${a} WHERE ${eligible} ORDER BY priority DESC,keyword LIMIT ${bind(3)}${postgres ? " FOR UPDATE SKIP LOCKED" : ""}) AND ${eligible} RETURNING keyword,lease_id`,
-        [leaseId, now + 90000, limit],
+        [leaseId, now + AI_REQUEST_TIMEOUT_MS + 60000, limit],
       )
     ).rows;
   };

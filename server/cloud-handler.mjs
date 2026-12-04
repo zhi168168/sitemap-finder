@@ -2,7 +2,11 @@ import { normalizeUrl, crawl } from "./crawler.mjs";
 import { beijingDay, nextCheck } from "./time.mjs";
 import { equalSecret, sessionCookie, authenticated } from "./cloud-auth.mjs";
 import { cloudConfig } from "./cloud-config.mjs";
-import { aiConfig, processKeywordQueue } from "./keywords.mjs";
+import {
+  aiConfig,
+  processKeywordQueue,
+  AI_QUEUE_BUDGET_MS,
+} from "./keywords.mjs";
 const emptyState = () => ({
   sources: [],
   links: [],
@@ -47,6 +51,7 @@ export function createCloudHandler({
     if (
       !result.configured ||
       result.blocked ||
+      result.workerBusy ||
       !(result.ready || result.unqueued) ||
       !host ||
       !env.CRON_SECRET ||
@@ -77,7 +82,7 @@ export function createCloudHandler({
       return false;
     }
   }
-  async function analyzeAndContinue(store, budgetMs = 65000) {
+  async function analyzeAndContinue(store, budgetMs = AI_QUEUE_BUDGET_MS) {
     const result = await processKeywordQueue(store, {
       env,
       budgetMs,
@@ -116,7 +121,10 @@ export function createCloudHandler({
     }
   }
   async function analyzePending(store, started) {
-    const budgetMs = Math.min(65000, 280000 - (Date.now() - started));
+    const budgetMs = Math.min(
+      AI_QUEUE_BUDGET_MS,
+      280000 - (Date.now() - started),
+    );
     if (budgetMs < 5000) return;
     try {
       await analyzeAndContinue(store, budgetMs);
@@ -200,7 +208,12 @@ export function createCloudHandler({
       if (req.method === "POST" && route === "ai/worker") {
         if (!aiConfig(env).key)
           return send(res, 503, { error: "尚未配置 AI_API_KEY" });
-        defer(analyzeAndContinue(store).catch(() => {}));
+        defer(
+          analyzeAndContinue(
+            store,
+            Math.max(0, 280000 - (Date.now() - started)),
+          ).catch(() => {}),
+        );
         return send(res, 202, { ok: true });
       }
       if (req.method === "GET" && route === "ai/status") {
@@ -211,6 +224,13 @@ export function createCloudHandler({
           model: config.model,
         });
       }
+      if (req.method === "POST" && route === "ai/settings") {
+        await store.setAnalysisDays((await readBody(req)).days);
+        return send(res, 200, {
+          ...(await store.keywordStatus()),
+          configured: !!aiConfig(env).key,
+        });
+      }
       if (req.method === "POST" && route === "ai/analyze") {
         if (!aiConfig(env).key)
           return send(res, 503, {
@@ -218,7 +238,14 @@ export function createCloudHandler({
           });
         const input = await readBody(req);
         if (input.retryFailed) await store.retryKeywords();
-        return send(res, 200, await analyzeAndContinue(store));
+        return send(
+          res,
+          200,
+          await analyzeAndContinue(
+            store,
+            Math.max(0, 280000 - (Date.now() - started)),
+          ),
+        );
       }
       if (req.method === "GET" && route === "links")
         return send(res, 200, await store.history(parsed.searchParams));

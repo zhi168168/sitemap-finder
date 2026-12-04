@@ -4,6 +4,8 @@ import {
   keywordOf,
   analyzeKeywords,
   parseAnalysis,
+  processKeywordQueue,
+  AI_REQUEST_TIMEOUT_MS,
 } from "../server/keywords.mjs";
 import { openStore } from "../server/store.mjs";
 import { checkKeywordQueue } from "./keyword-contract.mjs";
@@ -81,4 +83,61 @@ test("SQLite keyword queue deduplicates, caches results and isolates AI failure 
     const source = store.source(id);
     return store.commit(source, items, store.start(source, "manual"), "manual");
   });
+});
+
+test("queue defers short budgets, batches three keywords and retains leases during slow responses", async (t) => {
+  const store = openStore(":memory:");
+  t.after(() => store.db.close());
+  const id = store.add("Slow AI", "https://example.com/sitemap.xml");
+  const source = store.source(id);
+  const items = Array.from({ length: 7 }, (_, n) => ({
+    url: `https://example.com/tool-${n}`,
+    lastmod: null,
+  }));
+  store.commit(source, items, store.start(source, "manual"), "manual");
+  const batches = [];
+  const options = {
+    env: { AI_API_KEY: "test-key" },
+    fetcher: async (_url, request) => {
+      const keywords = JSON.parse(JSON.parse(request.body).input).keywords;
+      batches.push(keywords.length);
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            results: keywords.map((keyword) => ({
+              keyword,
+              verdict: "谨慎",
+              intent: "处理文件",
+              reason: "需要验证",
+              product: "在线工具",
+              risks: "竞品多",
+            })),
+          }),
+        }),
+      );
+    },
+  };
+  const deferred = await processKeywordQueue(store, {
+    ...options,
+    budgetMs: 65000,
+  });
+  assert.equal(deferred.blocked, false);
+  assert.equal(deferred.ready, 7);
+  assert.deepEqual(batches, []);
+  const result = await processKeywordQueue(store, options);
+  assert.equal(result.done, 7);
+  assert.deepEqual(batches, [3, 3, 1]);
+
+  // A second worker must not reclaim a request after the old 90-second lease.
+  await store.db
+    .prepare("UPDATE keyword_analysis SET status='pending',lease_until=0")
+    .run();
+  t.mock.timers.enable({ apis: ["Date"] });
+  const jobs = await store.claimKeywords(1);
+  t.mock.timers.tick(AI_REQUEST_TIMEOUT_MS);
+  const otherJobs = await store.claimKeywords(10);
+  assert.equal(
+    otherJobs.some((job) => job.keyword === jobs[0].keyword),
+    false,
+  );
 });
