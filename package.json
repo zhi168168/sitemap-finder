@@ -17,11 +17,13 @@
     "@libsql/client": "^0.18.0",
     "@vercel/functions": "^3.12.1",
     "fast-xml-parser": "^5.3.0",
+    "pg": "^8.23.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tldts": "^7.0.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "vite": "^7.2.0"
   }
 }

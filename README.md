@@ -16,21 +16,22 @@ pnpm start
 
 ## Vercel 部署
 
-Vercel 版使用 `api/router.js` 提供后端接口，Turso 保存持久数据，Vercel Cron 触发每日检查。**只部署 Vite 静态页面会导致 `/api/state` 返回 404**，不能使用本地 SQLite 文件或 `setInterval` 代替云端存储和定时任务。
+Vercel 版使用 `api/router.js` 提供后端接口，Neon PostgreSQL（也兼容 Turso）保存持久数据，Vercel Cron 触发每日检查。**只部署 Vite 静态页面会导致 `/api/state` 返回 404**，不能使用本地 SQLite 文件或 `setInterval` 代替云端存储和定时任务。
 
-1. 在 [Turso](https://turso.tech/) 创建数据库，从控制台获取数据库 URL 和数据库访问令牌。也可用 Turso CLI 的 `turso db show 数据库名 --url` 和 `turso db tokens create 数据库名` 获取。
-2. 打开 Vercel 项目 → **Settings → Environment Variables**，为 **Production** 添加下面四个变量；如需预览环境也可添加到 Preview。不要为名称添加 `VITE_` 前缀，否则密钥可能进入前端。
+1. 打开 Vercel 项目 → **Storage → Create Database → Neon**，创建或选择已有数据库并连接到当前项目，选择 Production。连接串通常会自动注入环境变量，无需在聊天中提供。
+2. 打开 Vercel 项目 → **Settings → Environment Variables**，为 **Production** 确认数据库连接串已存在，并补齐下面两个自定义变量；如需预览环境也可添加到 Preview。不要为名称添加 `VITE_` 前缀，否则密钥可能进入前端。
 
    | 变量 | 填写内容 |
    | --- | --- |
-   | `TURSO_DATABASE_URL` | Turso 提供的 `libsql://...` 数据库地址 |
-   | `TURSO_AUTH_TOKEN` | 该数据库的访问令牌 |
+   | `DATABASE_URL` | Neon 的 PostgreSQL 连接串（通常由集成自动注入，保留原有 SSL 参数） |
    | `ADMIN_PASSWORD` | 自行设置的强管理密码，用来登录页面 |
-   | `CRON_SECRET` | 自行生成的至少 16 字符随机字符串，仅用于定时任务鉴权 |
+   | `CRON_SECRET` | 自行生成的至少 32 字符随机字符串，仅用于定时任务鉴权 |
 
 3. 拉取包含 `vercel.json` 和 `api/router.js` 的最新版代码后重新部署。框架选 **Vite**，构建命令 `pnpm build`，输出目录 `dist`；Node.js 24。保持 Fluid compute 开启，使函数可使用配置的 300 秒时限。
 4. 打开网页，输入 `ADMIN_PASSWORD`，再在页面添加站点地图。表结构会自动初始化，无需手工建表。
 5. 在 Vercel 的 **Cron Jobs** 中确认 `/api/cron` 已启用。表达式 `0 0 * * *` 是 UTC 00:00，即北京时间 08:00。Vercel 会把 `CRON_SECRET` 放入 Authorization 请求头；该任务只在 Production 触发。
+
+兼容集成生成的 `POSTGRES_URL`、`STORAGE_DATABASE_URL`、`STORAGE_URL`、`NEON_DATABASE_URL`，按此顺序在 `DATABASE_URL` 之后选择第一个非空值，无需重复添加连接串。支持 PostgreSQL 连接池地址。若已有 Turso，可继续使用 `TURSO_DATABASE_URL` 与 `TURSO_AUTH_TOKEN`；同时配置两种数据库时优先使用 PostgreSQL。切换数据库不会自动迁移旧记录；Neon 中仅创建和操作 `radar_` 前缀的本工具数据表。
 
 没有配置环境变量时，页面会直接列出缺少的配置。变量更改后需要重新部署才能生效。数据库令牌、密码和定时密钥只保留在服务端，不能填进源码、前端或聊天记录。
 
@@ -38,7 +39,7 @@ Vercel Hobby 的每日 Cron 可能在北京时间 **08:00–08:59** 执行，不
 
 Vercel 版最多 10 个来源，每个来源最多 20,000 条链接，抓取最多 210 秒，函数总时限 300 秒；大索引请拆分，超时后原基线保留。多个来源同时检查受数据库吞吐与函数总时限约束，过期任务会显示失败并允许重试。每个日期最多加载 1,000 条新增记录，表格展示前 500 条，导出仅包含已加载并筛选后的记录。所有历史记录仍保存在云数据库中。更多来源或较大地图建议使用下面的常驻服务器部署方式。
 
-参考：[Vercel Cron 限制](https://vercel.com/docs/cron-jobs/usage-and-pricing)、[函数时限](https://vercel.com/docs/functions/configuring-functions/duration)、[waitUntil](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)、[Turso TypeScript SDK](https://docs.turso.tech/sdk/ts/reference)。
+参考：[Vercel Cron 限制](https://vercel.com/docs/cron-jobs/usage-and-pricing)、[函数时限](https://vercel.com/docs/functions/configuring-functions/duration)、[waitUntil](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)、[Neon Node.js 连接](https://neon.com/docs/guides/node)、[Vercel 数据库连接池](https://vercel.com/docs/functions/connecting-to-databases)。
 
 ## 检测口径
 

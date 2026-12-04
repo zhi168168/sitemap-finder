@@ -321,8 +321,10 @@ function App() {
               </p>
               <code>{state.missingConfig.join(" · ")}</code>
               <p>
-                数据库 URL 和令牌从 Turso 控制台获取；ADMIN_PASSWORD
-                是你设置的管理密码，CRON_SECRET
+                {state.databaseProvider === "turso"
+                  ? "数据库 URL 和令牌从 Turso 控制台获取；"
+                  : "在 Vercel 的 Storage 中连接 Neon 数据库，连接串会自动注入（支持 DATABASE_URL、POSTGRES_URL、STORAGE_DATABASE_URL、STORAGE_URL、NEON_DATABASE_URL）；"}
+                ADMIN_PASSWORD 是你设置的管理密码，CRON_SECRET
                 是你设置的随机任务密钥。密钥只需填在 Vercel 中。
               </p>
               <a

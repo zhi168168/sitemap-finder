@@ -156,7 +156,7 @@ test("Vercel routing, missing setup, auth, durable checks and secured cron", asy
   const setup = await request(noConfig, "state");
   assert.equal(setup.status, 200);
   assert.equal(setup.body.setupRequired, true);
-  assert.equal(setup.body.missingConfig.length, 4);
+  assert.equal(setup.body.missingConfig.length, 3);
   assert.equal((await request(handler, "state")).body.needsLogin, true);
   assert.equal(
     (

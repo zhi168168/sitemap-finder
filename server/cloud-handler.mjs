@@ -1,6 +1,7 @@
 import { normalizeUrl, crawl } from "./crawler.mjs";
 import { beijingDay, nextCheck } from "./time.mjs";
 import { equalSecret, sessionCookie, authenticated } from "./cloud-auth.mjs";
+import { cloudConfig } from "./cloud-config.mjs";
 const emptyState = () => ({
   sources: [],
   links: [],
@@ -75,12 +76,7 @@ export function createCloudHandler({
           parsed.searchParams.get("route") ||
           parsed.pathname.replace(/^\/api\//, ""),
       );
-    const missing = [
-      "TURSO_DATABASE_URL",
-      "TURSO_AUTH_TOKEN",
-      "ADMIN_PASSWORD",
-      "CRON_SECRET",
-    ].filter((key) => !env[key]);
+    const { missing, provider } = cloudConfig(env);
     const cron = route === "cron";
     if (
       cron &&
@@ -93,6 +89,7 @@ export function createCloudHandler({
         return send(res, 200, {
           ...emptyState(),
           setupRequired: true,
+          databaseProvider: provider,
           missingConfig: missing,
         });
       return send(res, 503, {
@@ -132,7 +129,9 @@ export function createCloudHandler({
     } catch {
       return send(res, 503, {
         error:
-          "云数据库连接失败，请检查 Vercel 中的 TURSO_DATABASE_URL 与 TURSO_AUTH_TOKEN",
+          provider === "neon"
+            ? "Neon 数据库连接失败，请检查 Vercel 项目的数据库连接和 DATABASE_URL（或 STORAGE_URL）"
+            : "云数据库连接失败，请检查 Vercel 中的 TURSO_DATABASE_URL 与 TURSO_AUTH_TOKEN",
       });
     }
     try {
@@ -171,6 +170,7 @@ export function createCloudHandler({
         } catch (e) {
           if (
             e.code === "SQLITE_CONSTRAINT_UNIQUE" ||
+            e.code === "23505" ||
             e.message?.includes("UNIQUE")
           )
             return send(res, 409, { error: "该站点地图已经添加" });
