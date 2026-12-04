@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { requestApi as api } from "./api.js";
 import "./history.css";
+import KeywordAnalysisPanel, {
+  KeywordAnalysisCell,
+} from "./KeywordAnalysis.jsx";
 
 const discoveredAt = (value) =>
   new Intl.DateTimeFormat("zh-CN", {
@@ -79,6 +82,12 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
         [
           "链接",
           "域名",
+          "关键词",
+          "搜索意图",
+          "收费工具站判断",
+          "判断原因",
+          "产品建议",
+          "风险",
           "来源",
           "地图更新日期（原始 lastmod）",
           "首次发现时间（北京时间）",
@@ -98,6 +107,12 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
             [
               link.url,
               link.domain,
+              link.keyword,
+              link.ai_analysis?.intent,
+              link.ai_analysis?.verdict,
+              link.ai_analysis?.reason,
+              link.ai_analysis?.product,
+              link.ai_analysis?.risks,
               link.source_name,
               link.lastmod,
               discoveredAt(link.first_seen),
@@ -141,6 +156,7 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
           {exporting ? "正在导出全部结果…" : "导出全部筛选结果"}
         </button>
       </div>
+      <KeywordAnalysisPanel refresh={setRetry} />
       <div className="history-filters">
         <label>
           来源
@@ -228,6 +244,8 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
               <thead>
                 <tr>
                   <th>链接 / 域名</th>
+                  <th>关键词</th>
+                  <th>AI 分析 · 搜索意图与收费价值</th>
                   <th>站点地图来源</th>
                   <th>地图更新日期</th>
                   <th>首次发现 · 北京时间</th>
@@ -247,6 +265,10 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
                         {link.url}
                       </a>
                       <small className="history-domain">{link.domain}</small>
+                    </td>
+                    <td className="keyword-cell">{link.keyword || "—"}</td>
+                    <td className="keyword-analysis-cell">
+                      <KeywordAnalysisCell link={link} />
                     </td>
                     <td>{link.source_name}</td>
                     <td title={link.lastmod || "地图未提供 lastmod"}>

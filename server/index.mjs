@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 import { crawl, normalizeUrl } from "./crawler.mjs";
 import { openStore, beijingDay, nextCheck } from "./store.mjs";
+import { aiConfig, processKeywordQueue } from "./keywords.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dataDir = process.env.DATA_DIR || resolve(root, "data");
@@ -21,7 +22,11 @@ async function check(id, kind = "manual") {
   active.add(id);
   const runId = store.start(source, kind);
   try {
-    store.commit(source, await crawl(source.url), runId, kind);
+    const items = await crawl(source.url);
+    const result = store.commit(source, items, runId, kind);
+    try {
+      await store.enqueueKeywords(source.id, items, result.baseline ? 0 : 10);
+    } catch {}
     retryAfter.delete(id);
   } catch (e) {
     store.fail(source, runId, e.message);
@@ -53,10 +58,19 @@ async function tick() {
   }
 }
 let ticking = false;
+let analyzing = false;
 const timer = setInterval(() => {
   if (!ticking) {
     ticking = true;
     tick().finally(() => (ticking = false));
+  }
+  if (!analyzing && aiConfig().key) {
+    analyzing = true;
+    processKeywordQueue(store, { budgetMs: 65000 })
+      .catch(() => {})
+      .finally(() => {
+        analyzing = false;
+      });
   }
 }, 15000);
 timer.unref();
@@ -113,7 +127,20 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (req.method === "GET" && url.pathname === "/api/links")
-        return json(res, 200, store.history(url.searchParams));
+        return json(res, 200, await store.history(url.searchParams));
+      if (req.method === "GET" && url.pathname === "/api/ai/status")
+        return json(res, 200, {
+          ...(await store.keywordStatus()),
+          configured: !!aiConfig().key,
+          model: aiConfig().model,
+        });
+      if (req.method === "POST" && url.pathname === "/api/ai/analyze") {
+        if (!aiConfig().key)
+          return json(res, 503, { error: "请配置 AI_API_KEY 后开始分析" });
+        const input = await body(req);
+        if (input.retryFailed) await store.retryKeywords();
+        return json(res, 200, await processKeywordQueue(store));
+      }
       if (req.method === "GET" && url.pathname === "/api/state") {
         const day = url.searchParams.get("day") || beijingDay();
         const links = store.db

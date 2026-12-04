@@ -4,6 +4,14 @@ import { PGlite } from "@electric-sql/pglite";
 import { openPostgresStore } from "../server/postgres-store.mjs";
 import { cloudConfig, postgresUrl } from "../server/cloud-config.mjs";
 import { checkHistory } from "./history-contract.mjs";
+import { checkKeywordQueue } from "./keyword-contract.mjs";
+
+test("PostgreSQL durable keyword queue and cached AI analysis", async (t) => {
+  const { store } = await database(t);
+  await checkKeywordQueue(store, async (id, items) =>
+    store.complete(await store.claim(id, "manual"), items),
+  );
+});
 
 test("PostgreSQL full history, pagination, date filters and updated lastmod", async (t) => {
   const { store } = await database(t);

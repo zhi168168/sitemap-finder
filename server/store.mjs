@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { domainOf } from "./crawler.mjs";
 import { beijingDay } from "./time.mjs";
 import { historyQuery, historyResult } from "./link-history.mjs";
+import { keywordSchema, installKeywordStore } from "./keyword-store.mjs";
 export { beijingDay, nextCheck } from "./time.mjs";
 export function openStore(path) {
   const db = new DatabaseSync(path);
@@ -12,6 +13,7 @@ export function openStore(path) {
   CREATE TABLE IF NOT EXISTS domains(domain TEXT PRIMARY KEY,first_seen TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,source_id TEXT REFERENCES sources(id) ON DELETE SET NULL,source_name TEXT NOT NULL,started TEXT NOT NULL,finished TEXT,status TEXT NOT NULL,added INTEGER NOT NULL DEFAULT 0,new_domains INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,error TEXT,kind TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);`);
+  db.exec(keywordSchema());
   db.prepare(
     "UPDATE runs SET status='error',error='服务重启中断了检查，请重试',finished=? WHERE status='running'",
   ).run(new Date().toISOString());
@@ -19,10 +21,12 @@ export function openStore(path) {
     db,
     history(params) {
       const q = historyQuery(params);
-      return historyResult(
-        q,
-        db.prepare(q.count.sql).get(...q.count.args).total,
-        db.prepare(q.list.sql).all(...q.list.args),
+      return store.enrichKeywords(
+        historyResult(
+          q,
+          db.prepare(q.count.sql).get(...q.count.args).total,
+          db.prepare(q.list.sql).all(...q.list.args),
+        ),
       );
     },
     sources: () =>
@@ -114,5 +118,24 @@ export function openStore(path) {
       ).run(now, error, source.id);
     },
   };
-  return store;
+  const query = (sql, args = []) => ({ rows: db.prepare(sql).all(...args) });
+  let queue = Promise.resolve();
+  return installKeywordStore(store, {
+    query,
+    transaction(fn) {
+      const next = queue.then(async () => {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const value = await fn(query);
+          db.exec("COMMIT");
+          return value;
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+      });
+      queue = next.catch(() => {});
+      return next;
+    },
+  });
 }

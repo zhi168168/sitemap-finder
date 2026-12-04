@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { domainOf } from "./crawler.mjs";
 import { beijingDay, nextCheck } from "./time.mjs";
 import { historyQuery, historyResult } from "./link-history.mjs";
+import { keywordSchema, installKeywordStore } from "./keyword-store.mjs";
 
 // Only radar_* tables belong to this application. Other Neon data is untouched.
 export async function openPostgresStore(pool) {
@@ -24,6 +25,7 @@ export async function openPostgresStore(pool) {
   // Cold starts may initialize concurrently. Serialize DDL to avoid catalog races.
   await transaction(async (client) => {
     await globalLock(client);
+    await client.query(keywordSchema("radar_"));
     await client.query(`
       CREATE TABLE IF NOT EXISTS radar_sources(id TEXT PRIMARY KEY,created_seq BIGSERIAL,name TEXT NOT NULL,url TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,initialized INTEGER NOT NULL DEFAULT 0,last_checked TEXT,last_error TEXT,last_auto_day TEXT,lock_id TEXT,lease_until BIGINT NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS radar_links(source_id TEXT NOT NULL,url TEXT NOT NULL,domain TEXT NOT NULL,lastmod TEXT,first_seen TEXT NOT NULL,day TEXT NOT NULL,baseline INTEGER NOT NULL,is_new_domain INTEGER NOT NULL,PRIMARY KEY(source_id,url));
@@ -38,12 +40,14 @@ export async function openPostgresStore(pool) {
   const store = {
     async history(params) {
       const q = historyQuery(params, true);
-      return transaction(async (client) => {
-        await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-        const count = await client.query(q.count.sql, q.count.args);
-        const list = await client.query(q.list.sql, q.list.args);
-        return historyResult(q, count.rows[0].total, list.rows);
-      });
+      return store.enrichKeywords(
+        await transaction(async (client) => {
+          await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+          const count = await client.query(q.count.sql, q.count.args);
+          const list = await client.query(q.list.sql, q.list.args);
+          return historyResult(q, count.rows[0].total, list.rows);
+        }),
+      );
     },
     async sources() {
       return (
@@ -275,5 +279,10 @@ export async function openPostgresStore(pool) {
       };
     },
   };
-  return store;
+  return installKeywordStore(store, {
+    query,
+    postgres: true,
+    transaction: (fn) =>
+      transaction((client) => fn((sql, args = []) => client.query(sql, args))),
+  });
 }

@@ -40,7 +40,7 @@ export function historyQuery(params = new URLSearchParams(), postgres = false) {
   if (search) {
     const pattern = `%${search.toLowerCase().replace(/[!%_]/g, "!$&")}%`;
     where.push(
-      `(lower(l.url) LIKE ${bind(pattern)} ESCAPE '!' OR lower(l.domain) LIKE ${bind(pattern)} ESCAPE '!' OR lower(s.name) LIKE ${bind(pattern)} ESCAPE '!')`,
+      `(lower(l.url) LIKE ${bind(pattern)} ESCAPE '!' OR lower(l.domain) LIKE ${bind(pattern)} ESCAPE '!' OR lower(s.name) LIKE ${bind(pattern)} ESCAPE '!' OR lower(replace(replace(l.url,'-',' '),'_',' ')) LIKE ${bind(pattern)} ESCAPE '!')`,
     );
   }
   const from = `FROM ${postgres ? "radar_links" : "links"} l JOIN ${postgres ? "radar_sources" : "sources"} s ON s.id=l.source_id${where.length ? " WHERE " + where.join(" AND ") : ""}`;

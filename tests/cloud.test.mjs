@@ -7,6 +7,14 @@ import { sessionCookie, authenticated } from "../server/cloud-auth.mjs";
 import { beijingDay } from "../server/time.mjs";
 import { requestApi } from "../src/api.js";
 import { checkHistory } from "./history-contract.mjs";
+import { checkKeywordQueue } from "./keyword-contract.mjs";
+
+test("Turso durable keyword queue and cached AI analysis", async (t) => {
+  const { store } = await database(t);
+  await checkKeywordQueue(store, async (id, items) =>
+    store.complete(await store.claim(id, "manual"), items),
+  );
+});
 
 test("Turso full history, pagination, date filters and updated lastmod", async (t) => {
   const { store } = await database(t);
@@ -190,6 +198,25 @@ test("Vercel routing, missing setup, auth, durable checks and secured cron", asy
   });
   const cookie = login.headers["set-cookie"].split(";")[0];
   const auth = { cookie };
+  assert.equal((await request(handler, "ai/status")).status, 401);
+  assert.equal(
+    (await request(handler, "ai/worker", { method: "POST" })).status,
+    401,
+  );
+  assert.equal(
+    (await request(handler, "ai/status", { headers: auth })).body.configured,
+    false,
+  );
+  assert.equal(
+    (
+      await request(handler, "ai/analyze", {
+        method: "POST",
+        headers: auth,
+        body: {},
+      })
+    ).status,
+    503,
+  );
   assert.equal((await request(handler, "links")).status, 401);
   assert.equal(
     (await request(handler, "links", { headers: auth })).body.total,
@@ -262,6 +289,115 @@ test("Vercel routing, missing setup, auth, durable checks and secured cron", asy
   assert.equal(failure.status, 503);
   assert.equal(JSON.stringify(failure).includes("private"), false);
 });
+test("sitemap checks automatically analyze new keywords and protect background workers", async (t) => {
+  const { store } = await database(t),
+    tasks = [];
+  const env = {
+    TURSO_DATABASE_URL: "libsql://test",
+    TURSO_AUTH_TOKEN: "token",
+    ADMIN_PASSWORD: "password",
+    CRON_SECRET: "cron",
+    AI_API_KEY: "test-key",
+    VERCEL: "0",
+  };
+  let checks = 0,
+    calls = 0;
+  const handler = createCloudHandler({
+    getStore: async () => store,
+    defer: (task) => tasks.push(task),
+    env,
+    crawlMap: async () => {
+      checks++;
+      return items(
+        "https://example.com/pdf-editor",
+        ...(checks > 1 ? ["https://example.com/image-converter"] : []),
+      );
+    },
+    aiFetcher: async (_url, options) => {
+      calls++;
+      const keywords = JSON.parse(JSON.parse(options.body).input).keywords;
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            results: keywords.map((keyword) => ({
+              keyword,
+              verdict: "谨慎",
+              intent: "完成在线任务",
+              reason: "需要验证付费需求",
+              product: "工具产品",
+              risks: "同质化",
+            })),
+          }),
+        }),
+      );
+    },
+  });
+  const auth = { cookie: sessionCookie("password").split(";")[0] };
+  const source = await request(handler, "sources", {
+    method: "POST",
+    headers: auth,
+    body: { url: "https://example.com/sitemap.xml" },
+  });
+  await Promise.all(tasks.splice(0));
+  assert.equal((await store.keywordStatus()).done, 1);
+  await request(handler, "check", {
+    method: "POST",
+    headers: auth,
+    body: { id: source.body.id },
+  });
+  await Promise.all(tasks.splice(0));
+  assert.equal((await store.keywordStatus()).done, 2);
+  assert.equal(calls, 2);
+  const worker = await request(handler, "ai/worker", {
+    method: "POST",
+    headers: { authorization: "Bearer cron" },
+  });
+  assert.equal(worker.status, 202);
+  await Promise.all(tasks.splice(0));
+  assert.equal(calls, 2);
+});
+
+test("Vercel analysis continuation schedules only an authenticated worker", async () => {
+  let target, credential;
+  const store = {
+    seedKeywords: async () => 0,
+    claimKeywords: async () => [],
+    keywordStatus: async () => ({
+      pending: 1,
+      running: 0,
+      error: 0,
+      done: 0,
+      unqueued: 0,
+      ready: 1,
+    }),
+  };
+  const handler = createCloudHandler({
+    getStore: async () => store,
+    defer: () => {},
+    env: {
+      DATABASE_URL: "postgresql://test",
+      ADMIN_PASSWORD: "password",
+      CRON_SECRET: "cron",
+      AI_API_KEY: "key",
+      VERCEL_PROJECT_PRODUCTION_URL: "project.vercel.app",
+    },
+    continuationFetcher: async (url, options) => {
+      target = url;
+      credential = options.headers.authorization;
+      return new Response("{}", { status: 202 });
+    },
+  });
+  const response = await request(handler, "ai/analyze", {
+    method: "POST",
+    headers: { cookie: sessionCookie("password").split(";")[0] },
+    body: {},
+  });
+  assert.equal(response.body.backgroundScheduled, true);
+  assert.equal(target, "https://project.vercel.app/api/ai/worker");
+  assert.equal(credential, "Bearer cron");
+  assert.equal(JSON.stringify(response.body).includes("Bearer"), false);
+});
+
 test("frontend explains non-JSON Vercel errors and preserves backend errors", async (t) => {
   const original = global.fetch;
   t.after(() => (global.fetch = original));

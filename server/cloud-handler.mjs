@@ -2,6 +2,7 @@ import { normalizeUrl, crawl } from "./crawler.mjs";
 import { beijingDay, nextCheck } from "./time.mjs";
 import { equalSecret, sessionCookie, authenticated } from "./cloud-auth.mjs";
 import { cloudConfig } from "./cloud-config.mjs";
+import { aiConfig, processKeywordQueue } from "./keywords.mjs";
 const emptyState = () => ({
   sources: [],
   links: [],
@@ -38,7 +39,52 @@ export function createCloudHandler({
   defer,
   env = process.env,
   crawlMap = crawl,
+  aiFetcher,
+  continuationFetcher = fetch,
 }) {
+  async function continueAnalysis(result) {
+    const host = env.VERCEL_PROJECT_PRODUCTION_URL || env.VERCEL_URL;
+    if (
+      !result.configured ||
+      result.blocked ||
+      !(result.ready || result.unqueued) ||
+      !host ||
+      !env.CRON_SECRET ||
+      !/^[a-zA-Z0-9.-]+$/.test(host)
+    )
+      return false;
+    try {
+      const response = await continuationFetcher(
+        `https://${host}/api/ai/worker`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${env.CRON_SECRET}`,
+            ...(env.VERCEL_AUTOMATION_BYPASS_SECRET
+              ? {
+                  "x-vercel-protection-bypass":
+                    env.VERCEL_AUTOMATION_BYPASS_SECRET,
+                }
+              : {}),
+          },
+          redirect: "error",
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+      await response.body?.cancel();
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+  async function analyzeAndContinue(store, budgetMs = 65000) {
+    const result = await processKeywordQueue(store, {
+      env,
+      budgetMs,
+      fetcher: aiFetcher,
+    });
+    return { ...result, backgroundScheduled: await continueAnalysis(result) };
+  }
   async function run(store, job) {
     let items;
     try {
@@ -56,10 +102,25 @@ export function createCloudHandler({
       return;
     }
     try {
-      await store.complete(job, items);
+      const result = await store.complete(job, items);
+      // A separate durable queue keeps AI outages from undoing a sitemap crawl.
+      try {
+        await store.enqueueKeywords(
+          job.source.id,
+          items,
+          result.baseline ? 0 : 10,
+        );
+      } catch {}
     } catch {
       await store.fail(job, "数据库写入失败，本次未更新基线，请重试");
     }
+  }
+  async function analyzePending(store, started) {
+    const budgetMs = Math.min(65000, 280000 - (Date.now() - started));
+    if (budgetMs < 5000) return;
+    try {
+      await analyzeAndContinue(store, budgetMs);
+    } catch {}
   }
   async function dispatch(store, ids, kind) {
     const jobs = [];
@@ -70,6 +131,7 @@ export function createCloudHandler({
     return jobs;
   }
   return async function handler(req, res) {
+    const started = Date.now();
     const parsed = new URL(req.url, "http://localhost"),
       route = String(
         req.query?.route ||
@@ -77,7 +139,7 @@ export function createCloudHandler({
           parsed.pathname.replace(/^\/api\//, ""),
       );
     const { missing, provider } = cloudConfig(env);
-    const cron = route === "cron";
+    const cron = route === "cron" || route === "ai/worker";
     if (
       cron &&
       (!env.CRON_SECRET ||
@@ -135,6 +197,29 @@ export function createCloudHandler({
       });
     }
     try {
+      if (req.method === "POST" && route === "ai/worker") {
+        if (!aiConfig(env).key)
+          return send(res, 503, { error: "尚未配置 AI_API_KEY" });
+        defer(analyzeAndContinue(store).catch(() => {}));
+        return send(res, 202, { ok: true });
+      }
+      if (req.method === "GET" && route === "ai/status") {
+        const config = aiConfig(env);
+        return send(res, 200, {
+          ...(await store.keywordStatus()),
+          configured: !!config.key,
+          model: config.model,
+        });
+      }
+      if (req.method === "POST" && route === "ai/analyze") {
+        if (!aiConfig(env).key)
+          return send(res, 503, {
+            error: "请在 Vercel 配置 AI_API_KEY 并重新部署后开始分析",
+          });
+        const input = await readBody(req);
+        if (input.retryFailed) await store.retryKeywords();
+        return send(res, 200, await analyzeAndContinue(store));
+      }
       if (req.method === "GET" && route === "links")
         return send(res, 200, await store.history(parsed.searchParams));
       if (req.method === "GET" && route === "state") {
@@ -143,7 +228,7 @@ export function createCloudHandler({
           return send(res, 400, { error: "日期格式应为 YYYY-MM-DD" });
         return send(res, 200, await store.state(day));
       }
-      if (req.method === "GET" && cron) {
+      if (req.method === "GET" && route === "cron") {
         await store.recover();
         if (!(await store.enabled()))
           return send(res, 200, { ok: true, paused: true });
@@ -158,6 +243,7 @@ export function createCloudHandler({
           "auto",
         );
         await Promise.all(jobs.map((job) => run(store, job)));
+        await analyzePending(store, started);
         return send(res, 200, { ok: true, checked: jobs.length });
       }
       if (req.method === "POST" && route === "sources") {
@@ -181,7 +267,11 @@ export function createCloudHandler({
           throw e;
         }
         const jobs = await dispatch(store, [id], "manual");
-        defer(Promise.all(jobs.map((job) => run(store, job))));
+        defer(
+          Promise.all(jobs.map((job) => run(store, job))).then(() =>
+            analyzePending(store, started),
+          ),
+        );
         return send(res, 201, { id });
       }
       const match = route.match(/^sources\/([^/]+)$/);
@@ -210,7 +300,11 @@ export function createCloudHandler({
           ? [input.id]
           : (await store.sources()).filter((s) => s.enabled).map((s) => s.id);
         const jobs = await dispatch(store, ids, "manual");
-        defer(Promise.all(jobs.map((job) => run(store, job))));
+        defer(
+          Promise.all(jobs.map((job) => run(store, job))).then(() =>
+            analyzePending(store, started),
+          ),
+        );
         return send(res, 202, { ok: true, started: jobs.length });
       }
       if (req.method === "POST" && route === "schedule") {

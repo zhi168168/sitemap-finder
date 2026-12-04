@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { domainOf } from "./crawler.mjs";
 import { beijingDay, nextCheck } from "./time.mjs";
 import { historyQuery, historyResult } from "./link-history.mjs";
+import { keywordSchema, installKeywordStore } from "./keyword-store.mjs";
 
 // The cloud schema is separate from the local SQLite database. Each operation
 // goes to the durable database; neither locks nor data depend on a warm function.
@@ -9,6 +10,9 @@ export async function openCloudStore(client) {
   const execute = (sql, args = []) => client.execute({ sql, args });
   await client.batch(
     [
+      ...keywordSchema()
+        .split(";")
+        .filter((sql) => sql.trim()),
       `CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,name TEXT NOT NULL,url TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,initialized INTEGER NOT NULL DEFAULT 0,last_checked TEXT,last_error TEXT,last_auto_day TEXT,lock_id TEXT,lease_until INTEGER NOT NULL DEFAULT 0)`,
       `CREATE TABLE IF NOT EXISTS links(source_id TEXT NOT NULL,url TEXT NOT NULL,domain TEXT NOT NULL,lastmod TEXT,first_seen TEXT NOT NULL,day TEXT NOT NULL,baseline INTEGER NOT NULL,is_new_domain INTEGER NOT NULL,PRIMARY KEY(source_id,url))`,
       `CREATE INDEX IF NOT EXISTS links_day ON links(day,baseline)`,
@@ -38,7 +42,9 @@ export async function openCloudStore(client) {
     async history(params) {
       const q = historyQuery(params);
       const [count, list] = await client.batch([q.count, q.list], "read");
-      return historyResult(q, count.rows[0].total, list.rows);
+      return store.enrichKeywords(
+        historyResult(q, count.rows[0].total, list.rows),
+      );
     },
     async sources() {
       return (
@@ -278,5 +284,9 @@ export async function openCloudStore(client) {
       };
     },
   };
-  return store;
+  return installKeywordStore(store, {
+    query: execute,
+    transaction: (fn) =>
+      transaction((tx) => fn((sql, args = []) => tx.execute({ sql, args }))),
+  });
 }

@@ -1,0 +1,192 @@
+import { randomUUID } from "node:crypto";
+import { keywordOf } from "./keywords.mjs";
+
+export function keywordSchema(prefix = "") {
+  return `CREATE TABLE IF NOT EXISTS ${prefix}keyword_analysis(keyword TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'pending',analysis TEXT,model TEXT,updated TEXT,last_error TEXT,attempts INTEGER NOT NULL DEFAULT 0,priority INTEGER NOT NULL DEFAULT 0,lease_id TEXT,lease_until BIGINT NOT NULL DEFAULT 0,retry_after BIGINT NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS ${prefix}keyword_links(source_id TEXT NOT NULL,url TEXT NOT NULL,keyword TEXT NOT NULL,PRIMARY KEY(source_id,url));
+  CREATE INDEX IF NOT EXISTS ${prefix}keyword_queue ON ${prefix}keyword_analysis(status,priority,retry_after);`;
+}
+
+// query returns {rows}; transaction supplies a query function with that same shape.
+export function installKeywordStore(
+  store,
+  { query, transaction, postgres = false },
+) {
+  const prefix = postgres ? "radar_" : "";
+  const a = prefix + "keyword_analysis",
+    mapped = prefix + "keyword_links",
+    links = prefix + "links";
+  const bind = (n) => (postgres ? `$${n}` : "?");
+  store.enqueueKeywords = async (sourceId, items, priority = 10) => {
+    for (let offset = 0; offset < items.length; offset += 250) {
+      const chunk = items.slice(offset, offset + 250);
+      const saved = (
+        await query(
+          `SELECT url,baseline,first_seen FROM ${links} WHERE source_id=${bind(1)} AND url IN (${chunk.map((_, i) => bind(i + 2)).join(",")})`,
+          [sourceId, ...chunk.map((item) => item.url)],
+        )
+      ).rows;
+      const byUrl = new Map(saved.map((row) => [row.url, row]));
+      const rows = chunk
+        .filter((item) => byUrl.has(item.url))
+        .map((item) => ({
+          sourceId,
+          url: item.url,
+          keyword: keywordOf(item.url),
+          priority:
+            priority > 0 && !Number(byUrl.get(item.url).baseline)
+              ? Math.floor(Date.parse(byUrl.get(item.url).first_seen) / 1000)
+              : 0,
+        }));
+      if (!rows.length) continue;
+      await transaction(async (q) => {
+        const args = [],
+          values = rows.map((row) => {
+            const start = args.length;
+            args.push(row.sourceId, row.url, row.keyword);
+            return `(${bind(start + 1)},${bind(start + 2)},${bind(start + 3)})`;
+          });
+        await q(
+          `INSERT INTO ${mapped}(source_id,url,keyword) VALUES ${values.join(",")} ON CONFLICT(source_id,url) DO NOTHING`,
+          args,
+        );
+        const priorities = new Map();
+        for (const row of rows)
+          if (row.keyword)
+            priorities.set(
+              row.keyword,
+              Math.max(row.priority, priorities.get(row.keyword) || 0),
+            );
+        const keywords = [...priorities.keys()];
+        if (keywords.length) {
+          const vals = [],
+            values = keywords.map((keyword) => {
+              const start = vals.length;
+              vals.push(keyword, priorities.get(keyword));
+              return `(${bind(start + 1)},${bind(start + 2)})`;
+            });
+          await q(
+            `INSERT INTO ${a}(keyword,priority) VALUES ${values.join(",")} ON CONFLICT(keyword) DO UPDATE SET priority=CASE WHEN excluded.priority>${a}.priority THEN excluded.priority ELSE ${a}.priority END`,
+            vals,
+          );
+        }
+      });
+    }
+  };
+  store.seedKeywords = async (limit = 1000) => {
+    const rows = (
+      await query(
+        `SELECT l.source_id,l.url,l.baseline FROM ${links} l LEFT JOIN ${mapped} m ON m.source_id=l.source_id AND m.url=l.url WHERE m.url IS NULL ORDER BY l.baseline,l.first_seen DESC,l.source_id,l.url LIMIT ${bind(1)}`,
+        [limit],
+      )
+    ).rows;
+    for (const id of new Set(rows.map((row) => row.source_id))) {
+      for (const baseline of [0, 1])
+        await store.enqueueKeywords(
+          id,
+          rows.filter(
+            (row) => row.source_id === id && Number(row.baseline) === baseline,
+          ),
+          baseline ? 0 : 10,
+        );
+    }
+    return rows.length;
+  };
+  store.enrichKeywords = async (result) => {
+    const keywords = [
+      ...new Set(result.links.map((row) => keywordOf(row.url)).filter(Boolean)),
+    ];
+    const cached = keywords.length
+      ? (
+          await query(
+            `SELECT keyword,status,analysis,model,updated,last_error FROM ${a} WHERE keyword IN (${keywords.map((_, i) => bind(i + 1)).join(",")})`,
+            keywords,
+          )
+        ).rows
+      : [];
+    const byKeyword = new Map(cached.map((row) => [row.keyword, row]));
+    return {
+      ...result,
+      links: result.links.map((row) => {
+        const keyword = keywordOf(row.url),
+          cached = byKeyword.get(keyword);
+        let analysis = null;
+        try {
+          analysis = cached?.analysis ? JSON.parse(cached.analysis) : null;
+        } catch {}
+        return {
+          ...row,
+          keyword,
+          analysis_status: cached?.status || (keyword ? "pending" : "skipped"),
+          ai_analysis: analysis,
+          analysis_model: cached?.model || null,
+          analysis_updated: cached?.updated || null,
+          analysis_error: cached?.last_error || null,
+        };
+      }),
+    };
+  };
+  store.keywordStatus = async () => {
+    const rows = (
+      await query(`SELECT status,count(*) AS n FROM ${a} GROUP BY status`)
+    ).rows;
+    const counts = { pending: 0, running: 0, done: 0, error: 0 };
+    for (const row of rows) counts[row.status] = Number(row.n);
+    const unqueued = Number(
+      (
+        await query(
+          `SELECT count(*) AS n FROM ${links} l LEFT JOIN ${mapped} m ON m.source_id=l.source_id AND m.url=l.url WHERE m.url IS NULL`,
+        )
+      ).rows[0].n,
+    );
+    const ready = Number(
+      (
+        await query(
+          `SELECT count(*) AS n FROM ${a} WHERE (status='pending' OR status='running' OR (status='error' AND attempts<3 AND retry_after<=${bind(1)})) AND lease_until<=${bind(2)}`,
+          [Date.now(), Date.now()],
+        )
+      ).rows[0].n,
+    );
+    const lastError =
+      (
+        await query(
+          `SELECT last_error FROM ${a} WHERE status='error' ORDER BY retry_after DESC LIMIT 1`,
+        )
+      ).rows[0]?.last_error || null;
+    return { ...counts, unqueued, ready, lastError };
+  };
+  store.claimKeywords = async (limit = 10) => {
+    const now = Date.now(),
+      leaseId = randomUUID();
+    // One atomic UPDATE, with an outer eligibility check so simultaneous
+    // functions cannot steal a lease after waiting on another writer.
+    const eligible = `(status='pending' OR (status='error' AND attempts<3 AND retry_after<=${now}) OR (status='running' AND lease_until<=${now})) AND lease_until<=${now}`;
+    return (
+      await query(
+        `UPDATE ${a} SET status='running',attempts=attempts+1,lease_id=${bind(1)},lease_until=${bind(2)} WHERE keyword IN (SELECT keyword FROM ${a} WHERE ${eligible} ORDER BY priority DESC,keyword LIMIT ${bind(3)}${postgres ? " FOR UPDATE SKIP LOCKED" : ""}) AND ${eligible} RETURNING keyword,lease_id`,
+        [leaseId, now + 90000, limit],
+      )
+    ).rows;
+  };
+  store.finishKeyword = (job, result, model) =>
+    query(
+      `UPDATE ${a} SET status='done',analysis=${bind(1)},model=${bind(2)},updated=${bind(3)},last_error=NULL,lease_id=NULL,lease_until=0 WHERE keyword=${bind(4)} AND lease_id=${bind(5)}`,
+      [
+        JSON.stringify(result),
+        model,
+        new Date().toISOString(),
+        job.keyword,
+        job.lease_id,
+      ],
+    );
+  store.failKeyword = (job, message) =>
+    query(
+      `UPDATE ${a} SET status='error',last_error=${bind(1)},retry_after=${bind(2)},lease_id=NULL,lease_until=0 WHERE keyword=${bind(3)} AND lease_id=${bind(4)}`,
+      [message, Date.now() + 600000, job.keyword, job.lease_id],
+    );
+  store.retryKeywords = () =>
+    query(
+      `UPDATE ${a} SET status='pending',attempts=0,retry_after=0 WHERE status='error'`,
+    );
+  return store;
+}
