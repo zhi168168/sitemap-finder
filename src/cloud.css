@@ -1,0 +1,62 @@
+.setup-panel {
+  padding: 24px;
+  background: #fff;
+  border: 1px solid #dce7df;
+  border-radius: 9px;
+  margin-bottom: 24px;
+}
+.setup-panel h2 {
+  font-size: 16px;
+}
+.setup-panel p {
+  font-size: 12px;
+  line-height: 1.9;
+  color: #7f9387;
+  margin: 12px 0;
+}
+.setup-panel code {
+  display: block;
+  font-size: 11px;
+  background: #f0f5f1;
+  padding: 12px;
+  border-radius: 5px;
+  color: #486953;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
+.setup-panel a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #3a6d50;
+  font-size: 12px;
+}
+.login-form {
+  display: flex;
+  gap: 12px;
+  max-width: 400px;
+}
+.login-form input {
+  flex: 1;
+  min-width: 0;
+}
+.timezone .secondary {
+  padding: 6px 10px;
+  font-size: 10px;
+}
+.alert {
+  gap: 15px;
+  align-items: center;
+  line-height: 1.8;
+}
+.alert button {
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .setup-panel {
+    padding: 20px;
+  }
+  .login-form {
+    flex-wrap: wrap;
+  }
+}

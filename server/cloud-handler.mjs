@@ -1,0 +1,234 @@
+import { normalizeUrl, crawl } from "./crawler.mjs";
+import { beijingDay, nextCheck } from "./time.mjs";
+import { equalSecret, sessionCookie, authenticated } from "./cloud-auth.mjs";
+const emptyState = () => ({
+  sources: [],
+  links: [],
+  runs: [],
+  stats: { links: 0, domains: 0 },
+  active: [],
+  today: beijingDay(),
+  nextCheck: nextCheck(),
+  scheduleEnabled: false,
+  runtime: "vercel",
+});
+const send = (res, code, value) => {
+  res.statusCode = code;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.end(JSON.stringify(value));
+};
+async function readBody(req) {
+  if (req.body && typeof req.body === "object") return req.body;
+  if (typeof req.body === "string") {
+    if (req.body.length > 16384) throw new Error("请求过大");
+    return JSON.parse(req.body);
+  }
+  let text = "";
+  for await (const part of req) {
+    text += part;
+    if (text.length > 16384) throw new Error("请求过大");
+  }
+  return text ? JSON.parse(text) : {};
+}
+export function createCloudHandler({
+  getStore,
+  defer,
+  env = process.env,
+  crawlMap = crawl,
+}) {
+  async function run(store, job) {
+    let items;
+    try {
+      items = await crawlMap(job.source.url, undefined, {
+        timeoutMs: 210000,
+        maxUrls: 20000,
+      });
+    } catch (e) {
+      await store.fail(
+        job,
+        e.name === "TimeoutError" || e.name === "AbortError"
+          ? "检查超时，请分开添加子地图"
+          : e.message,
+      );
+      return;
+    }
+    try {
+      await store.complete(job, items);
+    } catch {
+      await store.fail(job, "数据库写入失败，本次未更新基线，请重试");
+    }
+  }
+  async function dispatch(store, ids, kind) {
+    const jobs = [];
+    for (const id of ids) {
+      const job = await store.claim(id, kind);
+      if (job) jobs.push(job);
+    }
+    return jobs;
+  }
+  return async function handler(req, res) {
+    const parsed = new URL(req.url, "http://localhost"),
+      route = String(
+        req.query?.route ||
+          parsed.searchParams.get("route") ||
+          parsed.pathname.replace(/^\/api\//, ""),
+      );
+    const missing = [
+      "TURSO_DATABASE_URL",
+      "TURSO_AUTH_TOKEN",
+      "ADMIN_PASSWORD",
+      "CRON_SECRET",
+    ].filter((key) => !env[key]);
+    const cron = route === "cron";
+    if (
+      cron &&
+      (!env.CRON_SECRET ||
+        !equalSecret(req.headers.authorization, `Bearer ${env.CRON_SECRET}`))
+    )
+      return send(res, 401, { error: "定时任务未授权" });
+    if (missing.length) {
+      if (req.method === "GET" && route === "state")
+        return send(res, 200, {
+          ...emptyState(),
+          setupRequired: true,
+          missingConfig: missing,
+        });
+      return send(res, 503, {
+        error: `Vercel 尚未配置：${missing.join("、")}`,
+      });
+    }
+    if (req.method !== "GET" && req.headers.origin) {
+      try {
+        if (new URL(req.headers.origin).host !== req.headers.host)
+          return send(res, 403, { error: "不允许跨站操作" });
+      } catch {
+        return send(res, 403, { error: "来源无效" });
+      }
+    }
+    if (req.method === "POST" && route === "login") {
+      try {
+        const input = await readBody(req);
+        if (!equalSecret(input.password, env.ADMIN_PASSWORD))
+          return send(res, 401, { error: "管理密码不正确" });
+        res.setHeader(
+          "Set-Cookie",
+          sessionCookie(env.ADMIN_PASSWORD, env.VERCEL !== "0"),
+        );
+        return send(res, 200, { ok: true });
+      } catch {
+        return send(res, 400, { error: "登录请求格式无效" });
+      }
+    }
+    if (!cron && !authenticated(req, env.ADMIN_PASSWORD)) {
+      if (req.method === "GET" && route === "state")
+        return send(res, 200, { ...emptyState(), needsLogin: true });
+      return send(res, 401, { error: "请先输入管理密码登录" });
+    }
+    let store;
+    try {
+      store = await getStore();
+    } catch {
+      return send(res, 503, {
+        error:
+          "云数据库连接失败，请检查 Vercel 中的 TURSO_DATABASE_URL 与 TURSO_AUTH_TOKEN",
+      });
+    }
+    try {
+      if (req.method === "GET" && route === "state") {
+        const day = parsed.searchParams.get("day") || beijingDay();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day))
+          return send(res, 400, { error: "日期格式应为 YYYY-MM-DD" });
+        return send(res, 200, await store.state(day));
+      }
+      if (req.method === "GET" && cron) {
+        await store.recover();
+        if (!(await store.enabled()))
+          return send(res, 200, { ok: true, paused: true });
+        const sources = (await store.sources()).filter(
+          (s) => s.enabled && s.last_auto_day !== beijingDay(),
+        );
+        // Bound concurrency and duration: all jobs share the function's lifetime.
+        // A larger collection should use a long-running server rather than one cron invocation.
+        const jobs = await dispatch(
+          store,
+          sources.map((s) => s.id),
+          "auto",
+        );
+        await Promise.all(jobs.map((job) => run(store, job)));
+        return send(res, 200, { ok: true, checked: jobs.length });
+      }
+      if (req.method === "POST" && route === "sources") {
+        const input = await readBody(req),
+          url = normalizeUrl(String(input.url || "").trim()),
+          name = String(input.name || new URL(url).hostname)
+            .trim()
+            .slice(0, 120);
+        let id;
+        try {
+          id = await store.add(name, url);
+        } catch (e) {
+          if (
+            e.code === "SQLITE_CONSTRAINT_UNIQUE" ||
+            e.message?.includes("UNIQUE")
+          )
+            return send(res, 409, { error: "该站点地图已经添加" });
+          if (e.message?.startsWith("Vercel 版最多"))
+            return send(res, 400, { error: e.message });
+          throw e;
+        }
+        const jobs = await dispatch(store, [id], "manual");
+        defer(Promise.all(jobs.map((job) => run(store, job))));
+        return send(res, 201, { id });
+      }
+      const match = route.match(/^sources\/([^/]+)$/);
+      if (match && ["PATCH", "DELETE"].includes(req.method)) {
+        if (!(await store.source(match[1])))
+          return send(res, 404, { error: "站点地图不存在" });
+        if (req.method === "PATCH")
+          await store.toggle(match[1], !!(await readBody(req)).enabled);
+        else {
+          try {
+            await store.remove(match[1]);
+          } catch (e) {
+            if (e.message === "正在检查，请稍后再删除")
+              return send(res, 409, { error: e.message });
+            throw e;
+          }
+        }
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === "POST" && route === "check") {
+        const input = await readBody(req);
+        if (input.id && !(await store.source(input.id)))
+          return send(res, 404, { error: "站点地图不存在" });
+        await store.recover();
+        const ids = input.id
+          ? [input.id]
+          : (await store.sources()).filter((s) => s.enabled).map((s) => s.id);
+        const jobs = await dispatch(store, ids, "manual");
+        defer(Promise.all(jobs.map((job) => run(store, job))));
+        return send(res, 202, { ok: true, started: jobs.length });
+      }
+      if (req.method === "POST" && route === "schedule") {
+        await store.setEnabled(!!(await readBody(req)).enabled);
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === "POST" && route === "logout") {
+        res.setHeader(
+          "Set-Cookie",
+          "radar_session=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0; Secure",
+        );
+        return send(res, 200, { ok: true });
+      }
+      return send(res, 404, { error: "接口不存在" });
+    } catch (e) {
+      if (e instanceof SyntaxError || e instanceof TypeError)
+        return send(res, 400, { error: "请求参数无效，请检查输入格式" });
+      return send(res, 503, {
+        error: "云数据库操作失败，请检查数据库连接并重试",
+      });
+    }
+  };
+}

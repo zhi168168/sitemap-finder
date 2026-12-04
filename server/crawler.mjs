@@ -134,13 +134,15 @@ export function parseSitemap(xml) {
     };
   throw new Error("未找到 urlset 或 sitemapindex，请填写 XML 站点地图地址");
 }
-export async function crawl(url, loader = fetchXml) {
+export async function crawl(url, loader = fetchXml, options = {}) {
   const pending = [url],
     visited = new Set(),
     found = new Map();
-  const signal = AbortSignal.timeout(5 * 60 * 1000);
+  const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000;
+  const maxUrls = options.maxUrls ?? 200000;
+  const signal = AbortSignal.timeout(timeoutMs);
   while (pending.length) {
-    if (signal.aborted) throw new Error("本次检查超过 5 分钟");
+    if (signal.aborted) throw new Error("本次检查超时，请分开添加子地图");
     const next = pending.shift();
     if (visited.has(next)) continue;
     if (visited.size >= 200)
@@ -150,8 +152,10 @@ export async function crawl(url, loader = fetchXml) {
     pending.push(...parsed.children);
     for (const item of parsed.urls) {
       found.set(item.url, item);
-      if (found.size > 200000)
-        throw new Error("链接超过 200,000 条，请分开添加子地图");
+      if (found.size > maxUrls)
+        throw new Error(
+          `链接超过 ${maxUrls.toLocaleString()} 条，请分开添加子地图`,
+        );
     }
   }
   return [...found.values()];

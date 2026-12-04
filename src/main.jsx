@@ -2,6 +2,8 @@ import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import "./mobile.css";
+import "./cloud.css";
+import { requestApi as api } from "./api.js";
 
 function Icon({ name, size = 20, ...props }) {
   const paths = {
@@ -103,16 +105,6 @@ const fmt = (value) =>
         hour12: false,
       }).format(new Date(value))
     : "尚未检查";
-async function api(path, method = "GET", data) {
-  const r = await fetch("/api/" + path, {
-    method,
-    headers: data ? { "Content-Type": "application/json" } : undefined,
-    body: data ? JSON.stringify(data) : undefined,
-  });
-  const value = await r.json();
-  if (!r.ok) throw new Error(value.error || "操作失败");
-  return value;
-}
 function App() {
   const [state, setState] = useState(null),
     [tab, setTab] = useState("discover"),
@@ -126,7 +118,8 @@ function App() {
     [pending, setPending] = useState(false),
     [name, setName] = useState(""),
     [url, setUrl] = useState(""),
-    [confirmDelete, setConfirmDelete] = useState(null);
+    [confirmDelete, setConfirmDelete] = useState(null),
+    [password, setPassword] = useState("");
   async function load() {
     try {
       const s = await api("state" + (day ? "?day=" + day : ""));
@@ -138,7 +131,9 @@ function App() {
   }
   useEffect(() => {
     load();
-    const t = setInterval(load, 4000);
+    const t = setInterval(() => {
+      if (!document.hidden) load();
+    }, 15000);
     return () => clearInterval(t);
   }, [day]);
   useEffect(() => {
@@ -173,7 +168,8 @@ function App() {
   }
   const sources = state?.sources || [],
     running = !!state?.active.length,
-    selectedDay = day || state?.today || "";
+    selectedDay = day || state?.today || "",
+    ready = !!state && !state.setupRequired && !state.needsLogin && !error;
   const filtered = (state?.links || []).filter(
     (x) =>
       (!source || x.source_id === source) &&
@@ -270,6 +266,14 @@ function App() {
           </span>
           <span className="timezone">
             <Icon name="clock" size={15} /> Asia/Shanghai · UTC+8
+            {state?.authenticated && (
+              <button
+                className="secondary"
+                onClick={() => action("logout", "POST", {}, "已退出登录")}
+              >
+                退出登录
+              </button>
+            )}
           </span>
         </header>
         <main>
@@ -294,7 +298,11 @@ function App() {
                 }
               </p>
             </div>
-            <button className="primary" onClick={() => setModal(true)}>
+            <button
+              className="primary"
+              disabled={!ready}
+              onClick={() => setModal(true)}
+            >
               <Icon name="plus" size={18} /> 添加站点地图
             </button>
           </div>
@@ -304,22 +312,83 @@ function App() {
               <button onClick={load}>重试</button>
             </div>
           )}
+          {state?.setupRequired && (
+            <section className="setup-panel" role="status">
+              <h2>还差一步：完成云端配置</h2>
+              <p>
+                请在 Vercel 项目的 Settings → Environment Variables
+                中配置以下变量，然后重新部署：
+              </p>
+              <code>{state.missingConfig.join(" · ")}</code>
+              <p>
+                数据库 URL 和令牌从 Turso 控制台获取；ADMIN_PASSWORD
+                是你设置的管理密码，CRON_SECRET
+                是你设置的随机任务密钥。密钥只需填在 Vercel 中。
+              </p>
+              <a
+                href="https://github.com/zhi168168/sitemap-finder#vercel-部署"
+                target="_blank"
+                rel="noreferrer"
+              >
+                查看部署步骤 <Icon name="arrow" size={14} />
+              </a>
+            </section>
+          )}
+          {state?.needsLogin && (
+            <section className="setup-panel">
+              <h2>登录站点雷达</h2>
+              <p>使用 Vercel 中设置的 ADMIN_PASSWORD 管理密码。</p>
+              <form
+                className="login-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (await action("login", "POST", { password }, "登录成功"))
+                    setPassword("");
+                }}
+              >
+                <input
+                  aria-label="管理密码"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="输入管理密码"
+                />
+                <button className="primary" disabled={pending}>
+                  {pending ? "正在登录…" : "登录"}
+                </button>
+              </form>
+            </section>
+          )}
           <section className="schedule">
             <div className="schedule-icon">
               <Icon name="clock" size={25} />
             </div>
             <div className="schedule-copy">
-              <strong>早上 8 点，新站准时见。</strong>
+              <strong>
+                {state?.runtime === "vercel"
+                  ? "每天早上，自动发现新站。"
+                  : "早上 8 点，新站准时见。"}
+              </strong>
               <p>
-                {state?.scheduleEnabled
-                  ? "每天北京时间 08:00 自动检查所有已启用的站点地图。"
-                  : "自动检查已暂停，你仍可手动检查。"}
+                {!ready
+                  ? "连接并完成配置后，将显示自动检查状态。"
+                  : state.scheduleEnabled
+                    ? state.runtime === "vercel"
+                      ? "北京时间 08:00 触发；Vercel Hobby 计划可能在 08:00–08:59 执行。"
+                      : "每天北京时间 08:00 自动检查所有已启用的站点地图。"
+                    : "自动检查已暂停，你仍可手动检查。"}
               </p>
             </div>
             <div className="next">
               <span>下次自动检查</span>
               <strong>
-                {state?.scheduleEnabled ? fmt(state?.nextCheck) : "已暂停"}
+                {!ready
+                  ? "等待连接"
+                  : state.scheduleEnabled
+                    ? fmt(state.nextCheck)
+                    : "已暂停"}
               </strong>
             </div>
             <button
@@ -327,7 +396,7 @@ function App() {
               role="switch"
               aria-checked={!!state?.scheduleEnabled}
               aria-label="自动检查"
-              disabled={pending || !state}
+              disabled={pending || !ready}
               onClick={() =>
                 action(
                   "schedule",
@@ -499,11 +568,11 @@ function App() {
                     <p>
                       {sources.length
                         ? "首次检查只建立基线；后续出现的新链接会显示在这里。"
-                        : "添加你关注的站点地图，每天早上 8 点自动发现新增。"}
+                        : "添加你关注的站点地图，每天早上自动发现新增。"}
                     </p>
                     <button
                       className="secondary"
-                      disabled={pending || running}
+                      disabled={pending || running || !ready}
                       onClick={() =>
                         sources.length
                           ? action("check", "POST", {}, "检查已开始")
@@ -523,13 +592,13 @@ function App() {
                     {rows.length > 500
                       ? "当前展示前 500 条，导出可获取全部已加载记录"
                       : "共 " + rows.length + " 条记录"}
-                    {(state?.stats.links || 0) > 10000
-                      ? " · 当日最多加载 10,000 条"
+                    {(state?.stats.links || 0) > (state?.recordLimit || 10000)
+                      ? ` · 当日最多加载 ${(state?.recordLimit || 10000).toLocaleString()} 条`
                       : ""}
                   </span>
                   <span>
                     <span className="dot" />{" "}
-                    {running ? "正在检查站点地图…" : "每 4 秒同步检查状态"}
+                    {running ? "正在检查站点地图…" : "每 15 秒同步检查状态"}
                   </span>
                 </div>
               </section>
