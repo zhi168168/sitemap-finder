@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { domainOf } from "./crawler.mjs";
 import { beijingDay } from "./time.mjs";
+import { historyQuery, historyResult } from "./link-history.mjs";
 export { beijingDay, nextCheck } from "./time.mjs";
 export function openStore(path) {
   const db = new DatabaseSync(path);
@@ -16,6 +17,14 @@ export function openStore(path) {
   ).run(new Date().toISOString());
   const store = {
     db,
+    history(params) {
+      const q = historyQuery(params);
+      return historyResult(
+        q,
+        db.prepare(q.count.sql).get(...q.count.args).total,
+        db.prepare(q.list.sql).all(...q.list.args),
+      );
+    },
     sources: () =>
       db
         .prepare(
@@ -70,6 +79,10 @@ export function openStore(path) {
             added++;
             if (isNew) newDomains++;
           }
+          if (!result.changes)
+            db.prepare(
+              "UPDATE links SET lastmod=? WHERE source_id=? AND url=?",
+            ).run(item.lastmod ?? null, source.id, item.url);
         }
         db.prepare(
           "UPDATE sources SET initialized=1,last_checked=?,last_error=NULL,last_auto_day=CASE WHEN ?='auto' THEN ? ELSE last_auto_day END WHERE id=?",

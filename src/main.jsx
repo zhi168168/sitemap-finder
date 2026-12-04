@@ -4,6 +4,7 @@ import "./style.css";
 import "./mobile.css";
 import "./cloud.css";
 import { requestApi as api } from "./api.js";
+import LinkHistory from "./LinkHistory.jsx";
 
 function Icon({ name, size = 20, ...props }) {
   const paths = {
@@ -108,6 +109,7 @@ const fmt = (value) =>
 function App() {
   const [state, setState] = useState(null),
     [tab, setTab] = useState("discover"),
+    [historySource, setHistorySource] = useState(""),
     [day, setDay] = useState(""),
     [query, setQuery] = useState(""),
     [source, setSource] = useState(""),
@@ -228,6 +230,7 @@ function App() {
         <nav>
           {[
             ["discover", "grid", "每日发现"],
+            ["links", "globe", "历史链接"],
             ["sources", "map", "站点地图"],
             ["history", "clock", "检查记录"],
           ].map(([key, icon, label]) => (
@@ -258,6 +261,7 @@ function App() {
               {
                 {
                   discover: "每日发现",
+                  links: "历史链接",
                   sources: "站点地图",
                   history: "检查记录",
                 }[tab]
@@ -283,6 +287,7 @@ function App() {
                 {
                   {
                     discover: "每天，都有新的发现。",
+                    links: "每一条链接，都能回看。",
                     sources: "管理你的发现来源。",
                     history: "每次检查，都有迹可循。",
                   }[tab]
@@ -292,6 +297,8 @@ function App() {
                 {
                   {
                     discover: "追踪站点地图变化，把新收录的网站留在这里。",
+                    links:
+                      "查看全部历史链接，按地图更新日期或首次发现日期筛选。",
                     sources: "添加 XML 站点地图，首次检查自动建立历史基线。",
                     history: "查看检查结果、首次基线与失败原因。",
                   }[tab]
@@ -510,6 +517,7 @@ function App() {
                       <tr>
                         <th>网站 / 链接</th>
                         <th>站点地图来源</th>
+                        <th>地图更新日期</th>
                         <th>发现时间 · 北京</th>
                         <th></th>
                       </tr>
@@ -537,6 +545,12 @@ function App() {
                             </div>
                           </td>
                           <td>{x.source_name}</td>
+                          <td
+                            className="muted"
+                            title={x.lastmod || "地图未提供 lastmod"}
+                          >
+                            {x.lastmod || "未提供"}
+                          </td>
                           <td className="muted">{fmt(x.first_seen)}</td>
                           <td>
                             <a
@@ -612,6 +626,16 @@ function App() {
               </div>
             </>
           )}
+          {tab === "links" && ready && (
+            <LinkHistory
+              key={historySource}
+              initialSource={historySource}
+              sources={sources}
+              revision={JSON.stringify(
+                sources.map((s) => [s.id, s.last_checked, s.total]),
+              )}
+            />
+          )}
           {tab === "sources" && (
             <section className="results">
               <div className="section-heading">
@@ -669,7 +693,15 @@ function App() {
                           {s.url}
                         </a>
                         <p>
-                          {s.total.toLocaleString()} 条历史链接 ·{" "}
+                          <button
+                            className="history-entry"
+                            onClick={() => {
+                              setHistorySource(s.id);
+                              setTab("links");
+                            }}
+                          >
+                            {s.total.toLocaleString()} 条历史链接 · 查看
+                          </button>{" "}
                           {fmt(s.last_checked)}
                           {s.last_error && (
                             <span className="error-text">{s.last_error}</span>

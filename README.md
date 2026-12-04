@@ -41,6 +41,14 @@ Vercel 版最多 10 个来源，每个来源最多 20,000 条链接，抓取最�
 
 参考：[Vercel Cron 限制](https://vercel.com/docs/cron-jobs/usage-and-pricing)、[函数时限](https://vercel.com/docs/functions/configuring-functions/duration)、[waitUntil](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)、[Neon Node.js 连接](https://neon.com/docs/guides/node)、[Vercel 数据库连接池](https://vercel.com/docs/functions/connecting-to-databases)。
 
+## 查看历史链接与地图日期
+
+- 左侧 **历史链接** 显示首次导入及后续新增的全部记录；站点地图卡片的历史链接数量也可以点击进入该来源。已有数据库中的基线无需重新导入。
+- 支持来源、链接/域名/来源名称搜索，以及日期筛选。日期留空为全部，默认按地图更新日期排序，每页 100 条，可翻页查看全部。
+- 日期依据可选择 **地图更新日期（lastmod）** 或 **首次发现日期（北京时间）**。lastmod 按地图原始日期筛选并显示原值，不推断上线日期；未提供 lastmod 的链接显示“未提供”，清空日期可查看。索引中子地图的 lastmod 不会当成每条页面的更新时间。
+- 后续成功检查会刷新已有链接的 lastmod，首次发现时间与基线标记保留。没有抓到的历史链接仍保留。此列表保存每条链接最近一次抓取的 lastmod，不是每天地图内容的快照。
+- **导出全部筛选结果** 按批次读取全部符合条件的记录，包含地图更新日期和首次发现时间，不受每日发现列表的加载上限限制。
+
 ## 检测口径
 
 - 添加后立即抓取，第一次成功只建立基线，不将历史条目计为当天新增。

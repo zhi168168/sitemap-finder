@@ -3,6 +3,14 @@ import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";
 import { openPostgresStore } from "../server/postgres-store.mjs";
 import { cloudConfig, postgresUrl } from "../server/cloud-config.mjs";
+import { checkHistory } from "./history-contract.mjs";
+
+test("PostgreSQL full history, pagination, date filters and updated lastmod", async (t) => {
+  const { store } = await database(t);
+  await checkHistory(store, async (id, items) =>
+    store.complete(await store.claim(id, "manual"), items),
+  );
+});
 
 // PGlite executes real PostgreSQL SQL in memory. Serialize pool clients because
 // the embedded engine has one session, while production pg uses separate ones.

@@ -6,6 +6,14 @@ import { createCloudHandler } from "../server/cloud-handler.mjs";
 import { sessionCookie, authenticated } from "../server/cloud-auth.mjs";
 import { beijingDay } from "../server/time.mjs";
 import { requestApi } from "../src/api.js";
+import { checkHistory } from "./history-contract.mjs";
+
+test("Turso full history, pagination, date filters and updated lastmod", async (t) => {
+  const { store } = await database(t);
+  await checkHistory(store, async (id, items) =>
+    store.complete(await store.claim(id, "manual"), items),
+  );
+});
 
 const items = (...urls) => urls.map((url) => ({ url, lastmod: null }));
 async function database(t) {
@@ -182,6 +190,15 @@ test("Vercel routing, missing setup, auth, durable checks and secured cron", asy
   });
   const cookie = login.headers["set-cookie"].split(";")[0];
   const auth = { cookie };
+  assert.equal((await request(handler, "links")).status, 401);
+  assert.equal(
+    (await request(handler, "links", { headers: auth })).body.total,
+    0,
+  );
+  assert.equal(
+    (await request(handler, "links&day=2026-02-30", { headers: auth })).status,
+    400,
+  );
   assert.equal(
     (
       await request(handler, "sources", {
@@ -199,6 +216,9 @@ test("Vercel routing, missing setup, auth, durable checks and secured cron", asy
   });
   assert.equal(added.status, 201);
   await Promise.all(tasks);
+  const history = await request(handler, "links", { headers: auth });
+  assert.equal(history.body.total, 1);
+  assert.equal(history.body.links[0].baseline, 1);
   assert.equal(
     (await request(handler, "state", { headers: auth })).body.sources[0].total,
     1,

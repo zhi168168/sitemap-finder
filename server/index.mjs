@@ -112,6 +112,8 @@ const server = http.createServer(async (req, res) => {
         json(res, 403, { error: "不允许跨站操作" });
         return;
       }
+      if (req.method === "GET" && url.pathname === "/api/links")
+        return json(res, 200, store.history(url.searchParams));
       if (req.method === "GET" && url.pathname === "/api/state") {
         const day = url.searchParams.get("day") || beijingDay();
         const links = store.db

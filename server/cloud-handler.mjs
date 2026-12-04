@@ -135,6 +135,8 @@ export function createCloudHandler({
       });
     }
     try {
+      if (req.method === "GET" && route === "links")
+        return send(res, 200, await store.history(parsed.searchParams));
       if (req.method === "GET" && route === "state") {
         const day = parsed.searchParams.get("day") || beijingDay();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day))

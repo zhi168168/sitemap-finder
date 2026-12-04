@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { domainOf } from "./crawler.mjs";
 import { beijingDay, nextCheck } from "./time.mjs";
+import { historyQuery, historyResult } from "./link-history.mjs";
 
 // The cloud schema is separate from the local SQLite database. Each operation
 // goes to the durable database; neither locks nor data depend on a warm function.
@@ -34,6 +35,11 @@ export async function openCloudStore(client) {
     }
   }
   const store = {
+    async history(params) {
+      const q = historyQuery(params);
+      const [count, list] = await client.batch([q.count, q.list], "read");
+      return historyResult(q, count.rows[0].total, list.rows);
+    },
     async sources() {
       return (
         await execute(
@@ -149,12 +155,10 @@ export async function openCloudStore(client) {
       // publishes links, domains and the baseline flag together.
       for (let offset = 0; offset < items.length; offset += 100) {
         await client.batch(
-          items
-            .slice(offset, offset + 100)
-            .map((item) => ({
-              sql: "INSERT OR IGNORE INTO staging(run_id,url,domain,lastmod) VALUES(?,?,?,?)",
-              args: [runId, item.url, domainOf(item.url), item.lastmod ?? null],
-            })),
+          items.slice(offset, offset + 100).map((item) => ({
+            sql: "INSERT OR IGNORE INTO staging(run_id,url,domain,lastmod) VALUES(?,?,?,?)",
+            args: [runId, item.url, domainOf(item.url), item.lastmod ?? null],
+          })),
           "write",
         );
       }
@@ -189,6 +193,10 @@ export async function openCloudStore(client) {
           SELECT ?,s.url,s.domain,s.lastmod,?,?,?,CASE WHEN ?=0 AND d.domain IS NULL AND s.url=(SELECT min(s2.url) FROM staging s2 WHERE s2.run_id=s.run_id AND s2.domain=s.domain) THEN 1 ELSE 0 END
           FROM staging s LEFT JOIN domains d ON d.domain=s.domain WHERE s.run_id=?`,
           args: [source.id, now, day, baseline, baseline, runId],
+        });
+        await tx.execute({
+          sql: "UPDATE links SET lastmod=(SELECT s.lastmod FROM staging s WHERE s.run_id=? AND s.url=links.url) WHERE source_id=? AND url IN (SELECT url FROM staging WHERE run_id=?)",
+          args: [runId, source.id, runId],
         });
         await tx.batch([
           {

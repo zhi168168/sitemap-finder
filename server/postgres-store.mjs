@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { domainOf } from "./crawler.mjs";
 import { beijingDay, nextCheck } from "./time.mjs";
+import { historyQuery, historyResult } from "./link-history.mjs";
 
 // Only radar_* tables belong to this application. Other Neon data is untouched.
 export async function openPostgresStore(pool) {
@@ -35,6 +36,15 @@ export async function openPostgresStore(pool) {
   const query = (sql, args = []) => pool.query(sql, args);
   const one = async (sql, args = []) => (await query(sql, args)).rows[0];
   const store = {
+    async history(params) {
+      const q = historyQuery(params, true);
+      return transaction(async (client) => {
+        await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+        const count = await client.query(q.count.sql, q.count.args);
+        const list = await client.query(q.list.sql, q.list.args);
+        return historyResult(q, count.rows[0].total, list.rows);
+      });
+    },
     async sources() {
       return (
         await query(
@@ -187,6 +197,10 @@ export async function openPostgresStore(pool) {
             [payload, source.id, now, day, baseline],
           )
         ).rows[0];
+        await client.query(
+          "UPDATE radar_links l SET lastmod=i.lastmod FROM jsonb_to_recordset($1::jsonb) AS i(url text,lastmod text) WHERE l.source_id=$2 AND l.url=i.url",
+          [payload, source.id],
+        );
         await client.query(
           "INSERT INTO radar_domains(domain,first_seen) SELECT DISTINCT domain,$2 FROM jsonb_to_recordset($1::jsonb) AS input(domain text) ON CONFLICT(domain) DO NOTHING",
           [payload, now],
