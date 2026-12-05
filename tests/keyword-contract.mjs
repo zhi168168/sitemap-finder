@@ -191,4 +191,12 @@ export async function checkKeywordQueue(store, save) {
   await store.setAnalysisDays(7);
   assert.equal((await store.keywordStatus()).error, 1);
   await assert.rejects(store.setAnalysisDays(-1), TypeError);
+  await store.recordAnalysisDispatch(
+    "后台续跑请求失败（HTTP 403），队列已保存",
+  );
+  assert.match((await store.keywordStatus()).dispatchError, /HTTP 403/);
+  await store.recordAnalysisDispatch();
+  assert.equal((await store.keywordStatus()).dispatchError, null);
+  await store.deferAnalysisRetry();
+  assert.ok((await store.keywordStatus()).retryAfter > Date.now());
 }

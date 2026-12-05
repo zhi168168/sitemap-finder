@@ -46,41 +46,61 @@ export function createCloudHandler({
   aiFetcher,
   continuationFetcher = fetch,
 }) {
-  async function continueAnalysis(result) {
-    const host = env.VERCEL_PROJECT_PRODUCTION_URL || env.VERCEL_URL;
+  async function continueAnalysis(store, result) {
+    const hosts = [
+      ...new Set(
+        [env.VERCEL_PROJECT_PRODUCTION_URL, env.VERCEL_URL].filter(
+          (host) => host && /^[a-zA-Z0-9.-]+$/.test(host),
+        ),
+      ),
+    ];
     if (
       !result.configured ||
       result.blocked ||
       result.workerBusy ||
-      !(result.ready || result.unqueued) ||
-      !host ||
-      !env.CRON_SECRET ||
-      !/^[a-zA-Z0-9.-]+$/.test(host)
+      !(result.ready || result.unqueued)
     )
       return false;
-    try {
-      const response = await continuationFetcher(
-        `https://${host}/api/ai/worker`,
-        {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${env.CRON_SECRET}`,
-            ...(env.VERCEL_AUTOMATION_BYPASS_SECRET
-              ? {
-                  "x-vercel-protection-bypass":
-                    env.VERCEL_AUTOMATION_BYPASS_SECRET,
-                }
-              : {}),
-          },
-          redirect: "error",
-          signal: AbortSignal.timeout(15000),
-        },
+    if (!hosts.length || !env.CRON_SECRET) {
+      await store.recordAnalysisDispatch?.(
+        "后台续跑未配置完整，请检查 Vercel 域名与 CRON_SECRET",
       );
-      await response.body?.cancel();
-      return response.ok;
-    } catch {
       return false;
     }
+    let error = "后台续跑连接失败，队列已保存";
+    // At most 15 seconds, inside the function's reserved continuation budget.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const host = hosts[attempt % hosts.length];
+      try {
+        const response = await continuationFetcher(
+          `https://${host}/api/ai/worker`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${env.CRON_SECRET}`,
+              ...(env.VERCEL_AUTOMATION_BYPASS_SECRET
+                ? {
+                    "x-vercel-protection-bypass":
+                      env.VERCEL_AUTOMATION_BYPASS_SECRET,
+                  }
+                : {}),
+            },
+            redirect: "error",
+            signal: AbortSignal.timeout(5000),
+          },
+        );
+        await response.body?.cancel();
+        if (response.ok) {
+          await store.recordAnalysisDispatch?.();
+          return true;
+        }
+        error = `后台续跑请求失败（HTTP ${response.status}），队列已保存`;
+      } catch {
+        error = "后台续跑连接失败或超时，队列已保存";
+      }
+    }
+    await store.recordAnalysisDispatch?.(error);
+    return false;
   }
   async function analyzeAndContinue(store, budgetMs = AI_QUEUE_BUDGET_MS) {
     const result = await processKeywordQueue(store, {
@@ -88,7 +108,24 @@ export function createCloudHandler({
       budgetMs,
       fetcher: aiFetcher,
     });
-    return { ...result, backgroundScheduled: await continueAnalysis(result) };
+    if (!result.blocked && !(result.ready || result.unqueued))
+      await store.recordAnalysisDispatch?.();
+    return {
+      ...result,
+      backgroundScheduled: await continueAnalysis(store, result),
+    };
+  }
+  async function backgroundAnalysis(store, started) {
+    try {
+      await analyzeAndContinue(
+        store,
+        Math.max(0, 280000 - (Date.now() - started)),
+      );
+    } catch {
+      await store.recordAnalysisDispatch?.(
+        "后台分析任务中断，待处理队列已保存，可自动恢复",
+      );
+    }
   }
   async function run(store, job) {
     let items;
@@ -208,18 +245,21 @@ export function createCloudHandler({
       if (req.method === "POST" && route === "ai/worker") {
         if (!aiConfig(env).key)
           return send(res, 503, { error: "尚未配置 AI_API_KEY" });
-        defer(
-          analyzeAndContinue(
-            store,
-            Math.max(0, 280000 - (Date.now() - started)),
-          ).catch(() => {}),
-        );
+        defer(backgroundAnalysis(store, started));
         return send(res, 202, { ok: true });
       }
       if (req.method === "GET" && route === "ai/status") {
         const config = aiConfig(env);
+        const status = await store.keywordStatus();
+        const recovering =
+          !!config.key &&
+          (status.ready > 0 || status.unqueued > 0) &&
+          !status.activeWorkers &&
+          !(status.retryAfter > Date.now());
+        if (recovering) defer(backgroundAnalysis(store, started));
         return send(res, 200, {
-          ...(await store.keywordStatus()),
+          ...status,
+          recovering,
           configured: !!config.key,
           model: config.model,
         });

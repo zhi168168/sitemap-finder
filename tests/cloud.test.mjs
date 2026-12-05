@@ -400,6 +400,118 @@ test("Vercel analysis continuation schedules only an authenticated worker", asyn
   assert.equal(JSON.stringify(response.body).includes("Bearer"), false);
 });
 
+test("continuation retries alternate deployment hosts and records failures instead of silently stopping", async () => {
+  for (const statuses of [
+    [503, 202],
+    [403, 403, 403],
+  ]) {
+    const seen = [],
+      health = [];
+    const store = {
+      acquireAnalysisWorker: async () => "lease",
+      releaseAnalysisWorker: async () => {},
+      seedKeywords: async () => 0,
+      claimKeywords: async () => [],
+      keywordStatus: async () => ({ ready: 1, pending: 1, unqueued: 0 }),
+      recordAnalysisDispatch: async (error) => health.push(error || null),
+    };
+    const handler = createCloudHandler({
+      getStore: async () => store,
+      defer: () => {},
+      env: {
+        DATABASE_URL: "postgresql://test",
+        ADMIN_PASSWORD: "password",
+        CRON_SECRET: "cron",
+        AI_API_KEY: "test",
+        VERCEL_PROJECT_PRODUCTION_URL: "production.vercel.app",
+        VERCEL_URL: "deployment.vercel.app",
+      },
+      continuationFetcher: async (url) => {
+        seen.push(url);
+        return new Response("{}", { status: statuses[seen.length - 1] });
+      },
+    });
+    const result = await request(handler, "ai/analyze", {
+      method: "POST",
+      headers: { cookie: sessionCookie("password").split(";")[0] },
+      body: {},
+    });
+    assert.equal(seen.length, statuses.length);
+    assert.equal(seen[1], "https://deployment.vercel.app/api/ai/worker");
+    assert.equal(result.body.backgroundScheduled, statuses.at(-1) === 202);
+    assert.equal(health.length, 1);
+    if (statuses.at(-1) === 403) assert.match(health[0], /HTTP 403/);
+    else assert.equal(health[0], null);
+  }
+});
+
+test("status polling restarts an idle backlog and leaves active work alone", async (t) => {
+  const { store } = await database(t);
+  const id = await store.add("Backlog", "https://example.com/sitemap.xml");
+  await store.complete(
+    await store.claim(id, "manual"),
+    items("https://example.com/december-first-tool"),
+  );
+  await store.seedKeywords();
+  await store.recordAnalysisDispatch(
+    "后台续跑请求失败（HTTP 403），队列已保存",
+  );
+  let finish;
+  const gate = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const tasks = [];
+  const handler = createCloudHandler({
+    getStore: async () => store,
+    defer: (task) => tasks.push(task),
+    env: {
+      DATABASE_URL: "postgresql://test",
+      ADMIN_PASSWORD: "password",
+      CRON_SECRET: "cron",
+      AI_API_KEY: "test",
+    },
+    aiFetcher: async () => {
+      await gate;
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            results: [
+              {
+                keyword: "december first tool",
+                verdict: "谨慎",
+                intent: "完成任务",
+                reason: "验证需求",
+                product: "在线工具",
+                risks: "竞争",
+              },
+            ],
+          }),
+        }),
+      );
+    },
+  });
+  const auth = { cookie: sessionCookie("password").split(";")[0] };
+  const first = await request(handler, "ai/status", { headers: auth });
+  assert.equal(first.body.recovering, true);
+  assert.match(first.body.dispatchError, /HTTP 403/);
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = await request(handler, "ai/status", { headers: auth });
+  assert.equal(second.body.recovering, false);
+  assert.equal(tasks.length, 1);
+  finish();
+  await Promise.all(tasks);
+  assert.equal((await store.keywordStatus()).done, 1);
+  await store.deferAnalysisRetry();
+  await store.complete(
+    await store.claim(id, "manual"),
+    items("https://example.com/another-tool"),
+  );
+  await store.seedKeywords();
+  const noWork = await request(handler, "ai/status", { headers: auth });
+  assert.equal(noWork.body.recovering, false);
+  assert.equal(noWork.body.pending, 1);
+});
+
 test("frontend explains non-JSON Vercel errors and preserves backend errors", async (t) => {
   const original = global.fetch;
   t.after(() => (global.fetch = original));

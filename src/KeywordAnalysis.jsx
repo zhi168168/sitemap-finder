@@ -204,6 +204,16 @@ export default function KeywordAnalysisPanel({ refresh }) {
         </div>
       )}
       {message && <p role="status">{message}</p>}
+      {status?.recovering && (
+        <p role="status">
+          检测到待处理队列空闲，已启动后台恢复，无需重新入队。
+        </p>
+      )}
+      {status?.dispatchError && (
+        <p className="ai-error" role="alert">
+          {status.dispatchError}
+        </p>
+      )}
       {(error || status?.lastError) && (
         <p className="ai-error" role="alert">
           {error || status.lastError}

@@ -24,6 +24,16 @@ export function installKeywordStore(
     mapped = prefix + "keyword_links",
     links = prefix + "links";
   const bind = (n) => (postgres ? `$${n}` : "?");
+  store.recordAnalysisDispatch = (error = null) =>
+    query(
+      `INSERT INTO ${prefix}settings(key,value) VALUES('ai_dispatch',${bind(1)}) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+      [JSON.stringify({ error, updated: new Date().toISOString() })],
+    );
+  store.deferAnalysisRetry = () =>
+    query(
+      `INSERT INTO ${prefix}settings(key,value) VALUES('ai_retry_after',${bind(1)}) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+      [String(Date.now() + 600000)],
+    );
   store.analysisDays = async () => {
     const row = (
       await query(`SELECT value FROM ${prefix}settings WHERE key='ai_days'`)
@@ -203,11 +213,39 @@ export function installKeywordStore(
           `SELECT last_error FROM ${a} WHERE ${scoped} AND status='error' ORDER BY retry_after DESC LIMIT 1`,
         )
       ).rows[0]?.last_error || null;
+    const activeWorkers = Number(
+      (
+        await query(
+          `SELECT count(*) AS n FROM ${prefix}keyword_worker WHERE lease_until>${bind(1)}`,
+          [Date.now()],
+        )
+      ).rows[0].n,
+    );
+    let dispatch = {};
+    try {
+      dispatch = JSON.parse(
+        (
+          await query(
+            `SELECT value FROM ${prefix}settings WHERE key='ai_dispatch'`,
+          )
+        ).rows[0]?.value || "{}",
+      );
+    } catch {}
     return {
       ...counts,
       unqueued,
       ready,
       lastError,
+      activeWorkers,
+      dispatchError: dispatch.error || null,
+      dispatchUpdated: dispatch.updated || null,
+      retryAfter: Number(
+        (
+          await query(
+            `SELECT value FROM ${prefix}settings WHERE key='ai_retry_after'`,
+          )
+        ).rows[0]?.value || 0,
+      ),
       days: await store.analysisDays(),
     };
   };

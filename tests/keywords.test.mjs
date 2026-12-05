@@ -127,14 +127,14 @@ test("queue defers short budgets, batches ten keywords with four global slots an
   };
   const deferred = await processKeywordQueue(store, {
     ...options,
-    budgetMs: 65000,
+    budgetMs: 10000,
   });
   assert.equal(deferred.blocked, false);
   assert.equal(deferred.ready, 41);
   assert.deepEqual(batches, []);
   await Promise.all([
-    processKeywordQueue(store, options),
-    processKeywordQueue(store, options),
+    processKeywordQueue(store, { ...options, budgetMs: 250000 }),
+    processKeywordQueue(store, { ...options, budgetMs: 250000 }),
   ]);
   assert.equal((await store.keywordStatus()).done, 41);
   assert.deepEqual(

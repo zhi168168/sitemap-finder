@@ -73,9 +73,9 @@ const instructions = `你是出海在线工具产品研究员。根据关键词�
 export async function analyzeKeywords(
   keywords,
   config,
-  { fetcher = fetch, signal } = {},
+  { fetcher = fetch, signal, timeoutMs = AI_REQUEST_TIMEOUT_MS } = {},
 ) {
-  const controller = AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS);
+  const controller = AbortSignal.timeout(timeoutMs);
   const requestSignal = signal
     ? AbortSignal.any([signal, controller])
     : controller;
@@ -196,6 +196,8 @@ export async function processKeywordQueue(store, options = {}) {
     const failure = results.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;
     const batches = results.map((result) => result.value);
+    if (batches.some((batch) => batch.blocked))
+      await store.deferAnalysisRetry?.();
     return {
       configured: true,
       processed: batches.reduce((sum, batch) => sum + batch.processed, 0),
@@ -224,16 +226,20 @@ async function processClaimedQueue(
   if (seed) await store.seedKeywords(1000);
   let processed = 0,
     blocked = false;
-  // Start a request only with enough time for its full timeout. Ending a
-  // function's budget must not be mistaken for a provider failure that stops
-  // the remaining historical backlog.
-  while (Date.now() + AI_REQUEST_TIMEOUT_MS + 5000 < deadline) {
+  // Cold starts and database setup consume part of the function budget.
+  // Allow useful work with a shorter request deadline, leaving time to save it.
+  while (Date.now() + 65000 < deadline) {
     const jobs = await store.claimKeywords(AI_BATCH_SIZE);
     if (!jobs.length) break;
     const keywords = jobs.map((job) => job.keyword);
+    const timeoutMs = Math.min(
+      AI_REQUEST_TIMEOUT_MS,
+      Math.max(1, deadline - Date.now() - 5000),
+    );
     try {
       const results = await analyzeKeywords(keywords, config, {
         fetcher,
+        timeoutMs,
         signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
       });
       for (const job of jobs) {
@@ -247,7 +253,7 @@ async function processClaimedQueue(
       blocked = true;
       const message =
         error.name === "TimeoutError" || error.name === "AbortError"
-          ? "AI 接口在 270 秒内未完成返回，请重试"
+          ? `AI 接口在 ${Math.ceil(timeoutMs / 1000)} 秒内未完成返回，请重试`
           : error.message?.startsWith("AI ")
             ? error.message
             : "AI 接口连接失败，请检查地址和网络";
