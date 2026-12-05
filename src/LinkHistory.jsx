@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { requestApi as api } from "./api.js";
 import "./history.css";
 import KeywordAnalysisPanel, {
@@ -32,6 +32,8 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
+  const loadedParams = useRef(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -45,8 +47,10 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
   }).toString();
   useEffect(() => {
     let current = true;
-    setLoading(true);
+    const silent = loadedParams.current === params;
+    if (!silent) setLoading(true);
     setError("");
+    setRefreshError("");
     const timer = setTimeout(() => {
       api("links?" + params)
         .then((value) => {
@@ -57,9 +61,10 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
             return;
           }
           setResult(value);
+          loadedParams.current = params;
         })
         .catch((e) => {
-          if (current) setError(e.message);
+          if (current) (silent ? setRefreshError : setError)(e.message);
         })
         .finally(() => {
           if (current) setLoading(false);
@@ -245,6 +250,11 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
           导出失败：{exportError}
         </p>
       )}
+      {refreshError && (
+        <p className="alert" role="status">
+          结果同步暂时失败，当前内容已保留：{refreshError}
+        </p>
+      )}
       {error ? (
         <div className="empty" role="alert">
           <h3>历史链接加载失败</h3>
@@ -261,15 +271,20 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
         <>
           <div className="table-scroll">
             <table>
+              <colgroup>
+                <col className="history-col-url" />
+                <col className="history-col-keyword" />
+                <col className="history-col-date" />
+                <col className="history-col-analysis" />
+                <col />
+              </colgroup>
               <thead>
                 <tr>
                   <th>链接 / 域名</th>
                   <th>关键词</th>
-                  <th>AI 分析 · 搜索意图与收费价值</th>
-                  <th>站点地图来源</th>
                   <th>地图更新日期</th>
-                  <th>首次发现 · 北京时间</th>
-                  <th>记录类型</th>
+                  <th>AI 分析 · 搜索意图与收费价值</th>
+                  <th>来源 / 首次发现</th>
                 </tr>
               </thead>
               <tbody>
@@ -287,15 +302,22 @@ export default function LinkHistory({ sources, initialSource = "", revision }) {
                       <small className="history-domain">{link.domain}</small>
                     </td>
                     <td className="keyword-cell">{link.keyword || "—"}</td>
+                    <td
+                      className="history-date"
+                      title={link.lastmod || "地图未提供 lastmod"}
+                    >
+                      {link.lastmod?.slice(0, 10) || "未提供"}
+                    </td>
                     <td className="keyword-analysis-cell">
                       <KeywordAnalysisCell link={link} />
                     </td>
-                    <td>{link.source_name}</td>
-                    <td title={link.lastmod || "地图未提供 lastmod"}>
-                      {link.lastmod || "未提供"}
-                    </td>
-                    <td>{discoveredAt(link.first_seen)}</td>
-                    <td>
+                    <td className="history-metadata">
+                      <span>{link.source_name}</span>
+                      <small title="首次发现时间（北京时间）">
+                        首次发现
+                        <br />
+                        {discoveredAt(link.first_seen)}
+                      </small>
                       <span
                         className={"status " + (link.baseline ? "" : "good")}
                       >

@@ -36,7 +36,6 @@
 }
 .history-url {
   display: block;
-  max-width: 490px;
   overflow-wrap: anywhere;
   color: #315e4e;
   font-size: 13px;
@@ -53,10 +52,6 @@
 }
 .link-history td {
   vertical-align: top;
-}
-.link-history td:nth-child(3) {
-  max-width: 220px;
-  overflow-wrap: anywhere;
 }
 .history-entry {
   display: inline-flex;
@@ -96,9 +91,6 @@
   .history-pages {
     gap: 10px;
   }
-  .link-history table {
-    min-width: 1000px;
-  }
 }
 
 .history-filters select {
@@ -107,8 +99,7 @@
 .history-filters input[type="date"] {
   width: 155px;
 }
-.history-url,
-.link-history td:nth-child(3) {
+.history-url {
   white-space: normal;
 }
 .link-history .history-pages {
@@ -160,17 +151,14 @@
 }
 .keyword-cell {
   white-space: normal;
-  min-width: 200px;
-  max-width: 290px;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: #315b4c;
   line-height: 1.8;
 }
 .link-history .keyword-analysis-cell {
   white-space: normal;
-  min-width: 350px;
-  max-width: 440px;
-  width: 400px;
+  overflow-wrap: anywhere;
 }
 .ai-cell {
   white-space: normal;
@@ -215,27 +203,48 @@
   color: #92a097;
 }
 .link-history table {
-  min-width: 1800px;
+  table-layout: fixed;
+  width: 100%;
+  min-width: 900px;
 }
-.link-history td:nth-child(5) {
+.link-history th,
+.link-history td {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+.history-col-url {
+  width: 25%;
+}
+.history-col-keyword {
+  width: 17%;
+}
+.history-col-date {
+  width: 112px;
+}
+.history-col-analysis {
+  width: 34%;
+}
+.link-history .history-date {
   white-space: nowrap;
-  min-width: 190px;
+  color: #4e6757;
+  font-variant-numeric: tabular-nums;
 }
-.history-url {
-  min-width: 230px;
+.history-metadata {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.link-history td:nth-child(3) {
-  max-width: 440px;
+.history-metadata > span,
+.history-metadata small {
+  display: block;
+  margin-bottom: 8px;
+}
+.history-metadata small {
+  color: #92a097;
+  line-height: 1.7;
 }
 @media (max-width: 760px) {
   .ai-panel {
     margin: 0 17px 18px;
     padding: 15px;
-  }
-  .keyword-cell {
-    min-width: 170px;
-  }
-  .link-history .keyword-analysis-cell {
-    min-width: 300px;
   }
 }

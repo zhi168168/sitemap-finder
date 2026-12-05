@@ -67,26 +67,37 @@ export default function KeywordAnalysisPanel({ refresh }) {
   const [message, setMessage] = useState("");
   const [days, setDays] = useState(30);
   const mounted = useRef(true);
-  const doneCount = useRef(null);
+  const progress = useRef(null);
   function applyStatus(value) {
     if (!mounted.current) return;
     setStatus(value);
     if (value.days !== undefined) setDays(value.days);
-    if (doneCount.current !== null && doneCount.current !== value.done)
-      refresh((n) => n + 1);
-    doneCount.current = value.done;
+    const nextProgress = [
+      value.done,
+      value.running,
+      value.error,
+      value.pending,
+      value.days,
+    ].join(":");
+    if (progress.current !== nextProgress) refresh((n) => n + 1);
+    progress.current = nextProgress;
   }
   useEffect(() => {
     mounted.current = true;
+    let loading = false;
     async function load() {
+      if (loading) return;
+      loading = true;
       try {
         applyStatus(await api("ai/status"));
       } catch (e) {
         if (mounted.current) setError(e.message);
+      } finally {
+        loading = false;
       }
     }
     load();
-    const timer = setInterval(load, 15000);
+    const timer = setInterval(load, 5000);
     return () => {
       mounted.current = false;
       clearInterval(timer);
@@ -113,12 +124,12 @@ export default function KeywordAnalysisPanel({ refresh }) {
             value.blocked
               ? "接口暂时不可用，已保存进度，可稍后重试。"
               : value.workerBusy
-                ? "服务端正在处理另一批，结果每 15 秒同步。"
+                ? "服务端正在处理其他批次，结果每 5 秒在表格内同步。"
                 : value.backgroundScheduled
                   ? "已交给服务端继续分析，可以关闭页面。"
                   : more
                     ? "正在继续分析，已保存完成的结果…"
-                    : "本批处理完成。结果每 15 秒同步。 ",
+                    : "本批处理完成。结果每 5 秒在表格内同步。",
           );
       }
     } catch (e) {
